@@ -22,7 +22,7 @@ config/settings.h, config/private.example.h (NEVER open private.h),
 platformio.ini, partitions.csv, src/common/messages.h, session.h, quiet_study_logic.h,
 src/drivers/lumpi_net.h, monitor.h, src/bench/5_doll_nest/5_doll.cpp (the reference doll),
 src/bench/1_doll_parts/1a_buttons.cpp (ISR + deferred task + knob), 1c_rfid.cpp, 1d_microphone.cpp,
-1f_screen_ssd1306.cpp, 1g_servos.cpp, 1h_speaker.cpp, 1i_mic_to_speaker.cpp,
+1f_screen.cpp, 1g_servos.cpp, 1h_speaker.cpp, 1i_mic_to_speaker.cpp,
 src/bench/3_full_doll/3_doll_check.cpp, README.md,
 docs/testing-steps.md, docs/t07-cloud-pipeline-work-log.md ("Lessons", stage 5/7 notes),
 docs/prompts/nest-firmware-prompt.txt (the other half), the course spec
@@ -36,7 +36,7 @@ FSR pressure mat             35 (ADC1), 10k to GND            book/child on abov
 RC522 RFID (3.3 V only)      SCK 18, MISO 19, MOSI 23, CS 27  library miguelbalboa/MFRC522@1.4.12
 RECORD / STOP buttons        13 / 14, INPUT_PULLUP             pressed = LOW; ISRs (E2); no safety role
 Page knob (potentiometer)    36 (ADC1)                         relative steps, as in 1a_buttons.cpp
-OLED SSD1306 (or SH1106)     SDA 32, SCL 33, address 0x3C     the doll's own I2C bus
+OLED SSD1306 (or SH1106)     SDA 32, SCL 33, address 0x3C     the doll's own I2C bus, own driver src/drivers/oled.h
 MAX98357A speaker amp        BCLK 16, LRC 17, DIN 5 (I2S 1)   BOTH AMPS DAMAGED; replacements ordered
 Arm / tongue servos          21 / 22 (LEDC 50 Hz, 16-bit)      own 5 V charger + toggle switch = manual stop
 No PIR (removed; presence = the mat). Every part optional at start-up as in the bench (no mic =
@@ -78,9 +78,9 @@ CHANGED/NEW against the bench (both boards follow these):
 - /v1/word_clip: word = a page word index from a W line marked "1". The nest fetches at most 3
   wrong-word clips (worst first) BEFORE it publishes the result. 16 kHz 16-bit mono WAV, 44-byte
   header, sent with Content-Length. 409 = no clip (OLED only).
-- DARK ROOM BLOCKS EVERYTHING (owner). The NEST decides from its BH1750: dark after lux stays
+- DARK ROOM BLOCKS EVERYTHING (owner). The NEST decides from its LDR: dark after lux stays
   below room::dark_lux for 3 s; bright again after lux stays at or above room::bright_lux (NEW,
-  15 lx; dark_lux is 10 lx: the gap is the hysteresis) for 3 s. No light reading (sensor missing, NAN) = NOT
+  8 lx; dark_lux is 5 lx: the gap is the hysteresis) for 3 s. No light reading (sensor missing, NAN) = NOT
   dark, never blocks. The doll learns it from the "dark" replies above (presence is its fast
   poll) and goes back to normal on the next "ok". While dark the doll starts no reading, quiet
   mode or teacher call, quiet mode pauses (no noise reports), and the OLED says "Too dark: please
@@ -176,8 +176,8 @@ D3 Reading session (spec 1-2). Mat above book_on_fsr + RC522 uid = reading mode;
    book (title via /v1/book, optional) and page; the knob steps pages 1..999 (new book = page 1).
    Lift-offs under 30 s are ignored; lifted 30 s or more ends the session and clears the counts.
    Test: lift for 10 s (session and counts kept), lift for 35 s (ended). -> M1, functionality.
-D4 RFID book tag: the MFRC522 library (miguelbalboa/MFRC522@1.4.12). E8 is claimed by the
-   nest's BH1750 driver (src/drivers/real_io.cpp). Test: same uid as s1c_rfid for every tag.
+D4 RFID book tag: the MFRC522 library (miguelbalboa/MFRC522@1.4.12). E8 is claimed by our
+   own OLED driver (src/drivers/oled.h). Test: same uid as s1c_rfid for every tag.
 D5 Hold-to-record (spec 3). RECORD press -> /v1/start; the capture task fills 8192-byte blocks
    from a fixed pool allocated once at boot (about 10 blocks = 80 kB, 2.5 s of slack; measure free
    heap first); the network task PUTs them with ACK/resend; OLED shows "3.2 / 10 s". Release or
@@ -195,13 +195,9 @@ D6 Feedback (closed loop M4 + M2, spec 5-6). One table in the story file, comman
    (16 kHz 16-bit mono) on the doll's LittleFS. Every phrase also shown as OLED text.
    Test: each command gives its moves + text; clips stream to I2S port 1 as they arrive (no
    whole-file buffer); the speaker part waits for the new amps. -> M2, M4, UX.
-D7 IPA on the OLED. VERIFIED: the Adafruit GFX built-in font (glcdfont.c, 5x7, CP437) and its
-   Fonts/*7b files (7-bit ASCII) in .pio/libdeps have NO IPA symbols (ɹ ə ʃ ɪ ...). Plan: a
-   custom GFXfont with only the IPA symbols the cloud can send (book sounds after norm() in
-   api/lumpi.py), made with Adafruit's fontconvert from a TTF that covers IPA, and a small
-   UTF-8 -> glyph map in the plumbing file. Which TTF covers IPA, and its licence: UNVERIFIED.
-   U8g2 is not in this project (its IPA coverage is UNVERIFIED). Test: every sound in a P line
-   draws as a glyph, never as "?". -> UX.
+D7 IPA on the OLED. DONE (2026-11-29): our own driver src/drivers/oled.h has a 5x7 ASCII font and
+   hand-drawn 6x8 glyphs for the British English IPA symbols, with a UTF-8 decoder; oled::word_card()
+   shows word / IPA / heard. Test: every sound in a P line draws as a glyph, never as "?". -> UX.
 D8 Mistake counts (spec 7, pure logic in src/common/doll_logic.h, laptop-tested). Per word text
    and per sound, for the session: listed w -> +1, listed r -> 0, not listed (absent) -> no
    change; codes 3 and 4 change nothing; several misses in one recording count once. Fixed-size
@@ -270,8 +266,8 @@ Doll files (create only these; line counts are my ESTIMATES, not limits):
 - src/common/doll_logic.h      pure: mistake counts, S/W/P line reader, knob steps, peak -> dB
                                (~90 lines),
                                tested by NEW tests/test_doll_logic.cpp
-Env "doll": build_src_filter = +<app/station/doll.cpp>; lib_deps = adafruit/Adafruit SSD1306@2.5.13
-(SH1106 screen: Adafruit SH110X@2.1.15 + -DUSE_SH1106, as s3_doll_check_sh1106). Plus miguelbalboa/MFRC522@1.4.12.
+Env "doll": build_src_filter = +<app/station/doll.cpp>; lib_deps = miguelbalboa/MFRC522@1.4.12.
+The screen uses our own src/drivers/oled.h (SH1106 screen: -DUSE_SH1106, env doll_sh1106).
 Use the APIs the bench already compiles with (ledcSetup/ledcAttachPin, driver/i2s.h, LittleFS).
 
 7. WORKING METHOD
@@ -300,7 +296,7 @@ exactly 2 dolls, help only through the 5-miss proposal and STOP hold.
 4. Phrase files: who records them (Piper en-GB voice as in tools/add_book.py?). "Upload
    Filesystem Image" packs the whole data/ folder, which holds 14 MB of git-ignored books: the
    doll's 1.2 MB LittleFS needs its own small folder. Check how this platformio.ini can do that.
-5. Settled: dark below 10 lx, bright from 15 lx, 3 s delay. Check in the classroom with s2b_light.
+5. Settled (2026-11-29): dark below 5 lx, bright from 8 lx, 3 s delay. Check in the classroom with s2b_light.
 6. Fragment matching limits (cloud): a skipped word, 1-2 word fragments, repeated phrases. Test
    them with the class's real books before the demo.
 Report notes (no choice needed): code 7 is now "5 in a row on the doll, then a STOP-hold call"

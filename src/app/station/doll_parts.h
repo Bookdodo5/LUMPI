@@ -3,43 +3,31 @@
 //
 // Hardware setup and helpers: servos (<= 3 s cut), CHANGE button ISRs (E2), FSR/knob/MFRC522,
 // INMP441 mic (I2S0), MAX98357A speaker (I2S1 + LittleFS WAV + HTTP clip stream),
-// OLED + British English IPA glyphs, nest HTTP retries, Wi-Fi/OTA, and CSV loggers.
+// OLED (own driver: src/drivers/oled.h), nest HTTP retries, Wi-Fi/OTA, and CSV loggers.
 #include <Arduino.h>
+#include <Wire.h>  // listed here so PlatformIO finds the library oled.h uses
 #include <ArduinoOTA.h>
 #include <HTTPClient.h>
 #include <LittleFS.h>
 #include <MFRC522.h>
 #include <SPI.h>
 #include <WiFi.h>
-#include <Wire.h>
 #include <driver/i2s.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 
-#ifdef USE_SH1106
-#include <Adafruit_SH110X.h>
-#define DOLL_WHITE SH110X_WHITE
-#else
-#include <Adafruit_SSD1306.h>
-#define DOLL_WHITE SSD1306_WHITE
-#endif
 
 #include "doll_logic.h"
 #include "lumpi_net.h"
 #include "messages.h"
+#include "oled.h"
 #include "session.h"
 #include "settings.h"
 
 namespace doll_parts {
 
-inline bool mic_ok = false, speaker_ok = false, fs_ok = false, oled_ok = false, rfid_ok = false;
+inline bool mic_ok = false, speaker_ok = false, fs_ok = false, rfid_ok = false;
 inline MFRC522 rfid(doll_pins::rfid_cs, MFRC522::UNUSED_PIN);
-
-#ifdef USE_SH1106
-inline Adafruit_SH1106G oled(128, 64, &Wire, -1);
-#else
-inline Adafruit_SSD1306 oled(128, 64, &Wire, -1);
-#endif
 
 struct AudioBlock { int slot; size_t bytes; bool final_block; };
 struct ClipSlice { uint16_t bytes; int16_t samples[256]; };
@@ -327,128 +315,7 @@ inline void play_wav_file(const char* path) {
     i2s_zero_dma_buffer(I2S_NUM_1);
 }
 
-// ---- 5. OLED (SSD1306 / SH1106) + 6x8 British English IPA glyphs -------------------------
-
-struct IpaGlyph { uint16_t cp; uint8_t rows[8]; };
-
-inline const IpaGlyph ipa_table[] = {
-    {0x00E6, {0x00, 0x00, 0xD8, 0x24, 0x7C, 0xA0, 0x6C, 0x00}},  // æ
-    {0x00F0, {0x50, 0x20, 0x50, 0x10, 0x70, 0x90, 0x60, 0x00}},  // ð
-    {0x014B, {0x00, 0x00, 0xF0, 0x90, 0x90, 0x90, 0x10, 0x20}},  // ŋ
-    {0x0250, {0x00, 0x00, 0xB0, 0x88, 0x78, 0x08, 0x70, 0x00}},  // ɐ
-    {0x0251, {0x00, 0x00, 0x78, 0x88, 0x88, 0x98, 0x68, 0x00}},  // ɑ
-    {0x0252, {0x00, 0x00, 0xB0, 0xC8, 0x88, 0x88, 0x78, 0x00}},  // ɒ
-    {0x0254, {0x00, 0x00, 0x70, 0x88, 0x08, 0x88, 0x70, 0x00}},  // ɔ
-    {0x0259, {0x00, 0x00, 0x70, 0x08, 0x78, 0x88, 0x70, 0x00}},  // ə
-    {0x025A, {0x00, 0x00, 0x70, 0x08, 0x7C, 0x8A, 0x70, 0x00}},  // ɚ
-    {0x025B, {0x00, 0x00, 0x70, 0x80, 0x70, 0x80, 0x70, 0x00}},  // ɛ
-    {0x025C, {0x00, 0x00, 0x70, 0x08, 0x70, 0x08, 0x70, 0x00}},  // ɜ
-    {0x025D, {0x00, 0x00, 0x70, 0x08, 0x74, 0x0A, 0x70, 0x00}},  // ɝ
-    {0x0261, {0x00, 0x00, 0x78, 0x88, 0x88, 0x78, 0x08, 0x70}},  // ɡ
-    {0x026A, {0x00, 0x00, 0x70, 0x20, 0x20, 0x20, 0x70, 0x00}},  // ɪ
-    {0x026B, {0x20, 0x20, 0x20, 0x50, 0x20, 0x20, 0x30, 0x00}},  // ɫ
-    {0x0279, {0x00, 0x00, 0x10, 0x10, 0x10, 0x50, 0x20, 0x00}},  // ɹ
-    {0x027E, {0x00, 0x00, 0x30, 0x48, 0x40, 0x40, 0x40, 0x00}},  // ɾ
-    {0x0283, {0x18, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x60}},  // ʃ
-    {0x028A, {0x00, 0x00, 0xD8, 0x88, 0x88, 0x88, 0x70, 0x00}},  // ʊ
-    {0x028C, {0x00, 0x00, 0x20, 0x50, 0x50, 0x88, 0x88, 0x00}},  // ʌ
-    {0x0292, {0x00, 0x00, 0xF8, 0x10, 0x30, 0x08, 0x88, 0x70}},  // ʒ
-    {0x0294, {0x70, 0x88, 0x08, 0x30, 0x20, 0x20, 0x20, 0x00}},  // ʔ
-    {0x02C8, {0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00}},  // ˈ
-    {0x02CC, {0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x20, 0x20}},  // ˌ
-    {0x02D0, {0x00, 0x20, 0x20, 0x00, 0x20, 0x20, 0x00, 0x00}},  // ː
-    {0x03B8, {0x70, 0x88, 0x88, 0xF8, 0x88, 0x88, 0x70, 0x00}},  // θ
-    {0x1D7B, {0x00, 0x00, 0x70, 0x20, 0xF8, 0x20, 0x70, 0x00}},  // ᵻ
-};
-
-inline void oled_init() {
-    Wire.begin(doll_pins::oled_sda, doll_pins::oled_scl);
-    Wire.beginTransmission(0x3C);
-    if (Wire.endTransmission() != 0) {
-        return;
-    }
-#ifdef USE_SH1106
-    oled_ok = oled.begin(0x3C, false);
-#else
-    oled_ok = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C, true, false);
-#endif
-    if (oled_ok) {
-        oled.setTextWrap(false);
-        oled.setTextColor(DOLL_WHITE);
-    }
-}
-
-inline uint16_t next_utf8(const char*& p) {
-    const uint8_t b0 = static_cast<uint8_t>(*p++);
-    if (b0 < 0x80) {
-        return b0;
-    }
-    if ((b0 & 0xE0) == 0xC0 && p[0]) {
-        return static_cast<uint16_t>(((b0 & 0x1F) << 6) | (*p++ & 0x3F));
-    }
-    if ((b0 & 0xF0) == 0xE0 && p[0] && p[1]) {
-        const uint8_t b1 = static_cast<uint8_t>(*p++);
-        return static_cast<uint16_t>(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (*p++ & 0x3F));
-    }
-    return 0;
-}
-
-inline void oled_draw_utf8(int x, int y, const char* text) {
-    if (!oled_ok || !text) {
-        return;
-    }
-    for (const char* p = text; *p && y <= 56; ) {
-        const uint16_t cp = next_utf8(p);
-        if (cp == 0) {
-            continue;
-        }
-        if (x > 122) {
-            x = 0;
-            y += 10;
-            if (y > 56) {
-                break;
-            }
-        }
-        if (cp >= 0x20 && cp <= 0x7E) {
-            oled.drawChar(x, y, static_cast<unsigned char>(cp), DOLL_WHITE, 0, 1);
-        } else {
-            for (const IpaGlyph& g : ipa_table) {
-                if (g.cp == cp) {
-                    oled.drawBitmap(x, y, g.rows, 6, 8, DOLL_WHITE);
-                    break;
-                }
-            }
-        }
-        x += 6;
-    }
-}
-
-inline void oled_show(const char* l1, const char* l2 = "", const char* l3 = "") {
-    if (!oled_ok) {
-        return;
-    }
-    oled.clearDisplay();
-    oled_draw_utf8(0, 4, l1);
-    oled_draw_utf8(0, 24, l2);
-    oled_draw_utf8(0, 44, l3);
-    oled.display();
-}
-
-inline void oled_show_word(const char* word, const char* ipa, const char* heard) {
-    if (!oled_ok) {
-        return;
-    }
-    oled.clearDisplay();
-    oled.setTextSize(strlen(word) <= 10 ? 2 : 1);
-    oled.setCursor(0, 0);
-    oled.print(word);
-    oled.setTextSize(1);
-    oled_draw_utf8(0, 22, "IPA:");
-    oled_draw_utf8(26, 22, ipa);
-    oled_draw_utf8(0, 44, "You:");
-    oled_draw_utf8(26, 44, heard);
-    oled.display();
-}
+// ---- 5. OLED: our own driver in src/drivers/oled.h (E8), IPA symbols included ----------
 
 // ---- 6. Nest HTTP helpers, clip stream, Wi-Fi/OTA, CSV -----------------------------------
 

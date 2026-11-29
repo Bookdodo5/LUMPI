@@ -5,21 +5,16 @@
 //   2. Outbox          dashboard events wait here (they survive Wi-Fi, cloud and power loss)
 //   3. Cloud calls     download a word clip into flash
 //   4. Doll replies    send a file (a WAV clip) to a doll
-//   5. Teacher screen  OLED (SSD1306, or SH1106 with -DUSE_SH1106)
+//   5. Teacher screen  OLED: src/drivers/oled.h (SSD1306, or SH1106 with -DUSE_SH1106)
 //   6. ACK button      interrupt -> wakes the room task
 //   7. Wi-Fi watchdog and CSV lines for the tester
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <WiFi.h>
-#include <Wire.h>
 #include <esp_system.h>
-#ifdef USE_SH1106
-#include <Adafruit_SH110X.h>
-#else
-#include <Adafruit_SSD1306.h>
-#endif
 
 #include "lumpi_net.h"
+#include "oled.h"
 #include "settings.h"
 #include "tiny_http.h"
 
@@ -147,6 +142,7 @@ inline bool download_clip(const String& url, const String& path, uint32_t timeou
         saved = file && http.writeToStream(&file) == size;
         file.close();
     }
+    secure.stop();  // we hang up: see lumpi_net::open()
     http.end();
     if (!saved) {
         Serial.printf("  nest    clip       not saved: cloud answered %d, %d bytes (limit %u)\n", code, size,
@@ -173,41 +169,7 @@ inline bool reply_file(WiFiClient& client, const String& path, const char* type)
     return true;
 }
 
-// ---- 5. Teacher screen (only the room task draws on it: one I2C bus) -----------------------
-
-#ifdef USE_SH1106
-inline Adafruit_SH1106G oled(128, 64, &Wire, -1);
-constexpr uint16_t oled_white = SH110X_WHITE;
-inline bool oled_start() { return oled.begin(0x3C, false); }
-#else
-inline Adafruit_SSD1306 oled(128, 64, &Wire, -1);
-constexpr uint16_t oled_white = SSD1306_WHITE;
-inline bool oled_start() { return oled.begin(SSD1306_SWITCHCAPVCC, 0x3C, true, false); }
-#endif
-inline bool oled_ok = false;
-
-inline void oled_begin() {
-    oled_ok = oled_start();
-    if (oled_ok) {
-        oled.clearDisplay();
-        oled.setTextSize(1);
-        oled.setTextColor(oled_white);
-        oled.display();
-    }
-}
-
-// Up to 8 lines of 21 characters. No lines = a blank screen (the teacher is not near).
-inline void oled_show(const String lines[], int count) {
-    if (!oled_ok) {
-        return;
-    }
-    oled.clearDisplay();
-    for (int i = 0; i < count; ++i) {
-        oled.setCursor(0, i * 8);
-        oled.print(lines[i]);
-    }
-    oled.display();
-}
+// ---- 5. Teacher screen: our own driver in src/drivers/oled.h (E8) -----------------------
 
 // ---- 6. ACK button: the interrupt only wakes the room task; the task does the work --------
 

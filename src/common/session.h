@@ -150,7 +150,7 @@ class Session {
     uint32_t timer_started_ms_ = 0; // when the current state's time limit started
 };
 
-// Dark-room hysteresis for the nest's BH1750 light sensor.
+// Dark-room hysteresis for the nest's LDR light sensor.
 // Dark after staying below dark_lux for hold_ms; bright again at/above bright_lux for hold_ms.
 // Missing sensor (NAN) is never dark and never blocks.
 struct DarkState {

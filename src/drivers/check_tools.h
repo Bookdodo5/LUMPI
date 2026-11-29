@@ -9,13 +9,7 @@
 #include <esp_system.h>
 #include "settings.h"  // pin maps, and LUMPI_WIFI_SSID if config/private.h exists
 
-#ifdef USE_SH1106  // set by the *_check_sh1106 environments
-#include <Adafruit_SH110X.h>
-#define SCREEN_WHITE SH110X_WHITE
-#else
-#include <Adafruit_SSD1306.h>
-#define SCREEN_WHITE SSD1306_WHITE
-#endif
+#include "oled.h"  // our own OLED driver; *_check_sh1106 environments set USE_SH1106
 
 namespace check {
 
@@ -277,42 +271,15 @@ void check_i2c_bus(int sda, int scl, const Device (&devices)[N]) {
 }
 
 // The OLED: the bus check proves it answers; only a person can say the picture is right.
-#ifdef USE_SH1106
-inline Adafruit_SH1106G screen(128, 64, &Wire, -1);
-#else
-inline Adafruit_SSD1306 screen(128, 64, &Wire, -1);
-#endif
-
-inline void check_screen(const char* title) {
-    Serial.println("\n== OLED picture ==");
-    Wire.beginTransmission(0x3C);
-    if (Wire.endTransmission() != 0) {
+inline void check_screen(const char* title, int sda, int scl) {
+    Serial.println("\n== OLED picture (our driver, src/drivers/oled.h) ==");
+    if (!oled::begin(sda, scl)) {
         fail("OLED picture", "not tested: the OLED did not answer at 0x3C (see the I2C lines above)");
         return;
     }
-#ifdef USE_SH1106
-    const bool started = screen.begin(0x3C, false);
-#else
-    const bool started = screen.begin(SSD1306_SWITCHCAPVCC, 0x3C, true, false);  // false: keep our I2C pins
-#endif
-    if (!started) {
-        fail("OLED picture", "driver did not start (not enough memory?)");
-        return;
-    }
-    screen.clearDisplay();
-    screen.drawRect(0, 0, 128, 64, SCREEN_WHITE);  // a frame on all 4 edges
-    screen.setTextColor(SCREEN_WHITE);
-    screen.setTextSize(2);
-    screen.setCursor(6, 6);
-    screen.println(title);
-    screen.setTextSize(1);
-    screen.setCursor(6, 32);
-    screen.println("Wiring check");
-    screen.setCursor(6, 44);
-    screen.println("Can you read me?");
-    screen.display();
-    if (ask_yes("Is the OLED text sharp, with a frame touching all 4 edges?")) {
-        pass("OLED picture", "text and frame shown correctly");
+    oled::card(title, "Wiring check", "Can you read me?", "IPA: \u03b8\u026a\u014b \u0283\u0254\u02d0", "Seen: 4 edges?");
+    if (ask_yes("Is the text sharp, with a lit title bar and a frame on all 4 edges?")) {
+        pass("OLED picture", "card shown correctly");
     } else {
         fail("OLED picture", "blank: re-seat VCC/GND. Noise or shifted 2 pixels: it is an SH1106, upload the *_check_sh1106 environment");
     }

@@ -21,11 +21,6 @@
 // Named here so PlatformIO links them; check_tools.h (src/drivers/) uses them.
 #include <WiFi.h>
 #include <Wire.h>
-#ifdef USE_SH1106
-#include <Adafruit_SH110X.h>
-#else
-#include <Adafruit_SSD1306.h>
-#endif
 #include "check_tools.h"
 #include "monitor.h"
 
@@ -414,7 +409,7 @@ void setup() {
     check_microphone();
     const Device devices[] = {{0x3C, "OLED", true}};
     check_i2c_bus(doll_pins::oled_sda, doll_pins::oled_scl, devices);
-    check_screen("DOLL");
+    check_screen("DOLL", doll_pins::oled_sda, doll_pins::oled_scl);
     check_speaker();
     check_servos();
     print_summary("DOLL");

@@ -22,12 +22,11 @@
 //   A failed send also prints the raw JSON, the server's answer, and what it means. Pass = every line OK.
 //
 // WIRING (config/settings.h, gateway_pins):
-//   BH1750 light: VCC 3.3V, GND, SDA GPIO21, SCL GPIO22.
+//   LDR light: 3.3V -> LDR -> GPIO35 -> 10k -> GND.
 //   HC-SR04 distance: VCC 5V, GND, TRIG GPIO26, ECHO -> 1k -> GPIO27 -> 2k -> GND (never 5 V into the ESP32).
 #include <Arduino.h>
 #include <HTTPClient.h>        // listed here so PlatformIO finds the libraries lumpi_net.h uses
 #include <WiFiClientSecure.h>
-#include <Wire.h>
 
 #include "dashboard_event.h"        // builds the JSON events
 #include "lumpi_net.h"              // Wi-Fi + one web request
@@ -123,8 +122,7 @@ void send_room() {
     const float lux = read_lux();
     const float cm = hardware::read_distance_cm(&echo_us);
     // "light 17.5 lux (raw 21), dist 16.0 cm (echo 933 us)"
-    String what = isnan(lux) ? String("light -- (no answer)")
-                             : "light " + String(lux, 1) + " lux (raw " + String(lroundf(lux * 1.2f)) + ")";
+    String what = isnan(lux) ? String("light -- (no reading)") : "light " + String(lux, 1) + " lux";
     what += isnan(cm) ? String(", dist -- (no echo)") : ", dist " + String(cm, 1) + " cm (echo " + String(echo_us) + " us)";
     send("room", 0, what, dashboard_event::room(next_stamp(), lux, cm));
 }
@@ -321,9 +319,7 @@ void setup() {
     monitor::title("STAGE 6: NEST -> DASHBOARD",
                    "the nest sends room readings every 10 s; typed commands add mock dolls",
                    "every line under SENDING says OK, and the dashboard cards change");
-    Wire.begin(gateway_pins::sda, gateway_pins::scl);
-    pinMode(gateway_pins::trig, OUTPUT);
-    pinMode(gateway_pins::echo, INPUT);
+    hardware::distance_begin();
     snprintf(gateway_id, sizeof(gateway_id), "lumpi_%012llx", ESP.getEfuseMac());
 
     monitor::section("SETTINGS (config/private.h)");
@@ -337,11 +333,12 @@ void setup() {
     monitor::item("Nest ID", "%s", gateway_id);
 
     monitor::section("PARTS");
-    if (hardware::light_begin()) {
-        monitor::item("Light (BH1750)", "answered at I2C 0x23, SDA GPIO%d, SCL GPIO%d", gateway_pins::sda, gateway_pins::scl);
+    float lux = 0;
+    if (hardware::light_read(lux)) {
+        monitor::item("Light (LDR)", "%.0f lux, GPIO%d", lux, gateway_pins::ldr);
     } else {
-        monitor::item("Light (BH1750)", "NO ANSWER (its value is sent as null)");
-        monitor::fail("no light sensor", "check SDA 21, SCL 22, 3.3V and GND; the I2C scan s2a_i2c_scan should show 0x23");
+        monitor::item("Light (LDR)", "NO READING (its value is sent as null)");
+        monitor::fail("no light reading", "GPIO35 reads 3.3 V: the 10k resistor to GND is missing");
     }
     unsigned long echo_us = 0;
     const float cm = hardware::read_distance_cm(&echo_us);

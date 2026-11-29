@@ -3,25 +3,59 @@
 // Scores, Today = this class or Past = every saved class: trend, class score, sounds, words, improved,
 // class by class, and light / teacher distance against the score.
 
-// Light gauge: lux break points and the zone between each two. The marker angle runs from 180°
-// (far left) to 0° (far right), 36° per zone, matching the coloured arcs in index.html.
-const LUX_STEPS = [0, 80, 120, 980, 1020, 2000];
-const LUX_ZONES = ["Too dark", "A bit dark", "Normal", "A bit bright", "Too bright"];
-const TEACHER_NEAR_CM = 200;  // the bar runs from 0 to 400 cm; near = the left half
+// Nest limits: must match config/settings.h room:: (dark_lux, bright_lux, dark_hold_ms, teacher_margin_cm).
+const DARK_LUX = 5;          // dark after 3 s below this (the nest blocks the dolls)
+const BRIGHT_LUX = 8;        // light again after 3 s at or above this
+const DARK_HOLD_S = 3;       // seconds a reading must hold before the nest changes state
+const TEACHER_NEAR_CM = 40;  // teacher near / teacher screen on below this
+
+// Display scales (not nest settings): the gauge and light charts run 0 to 1000 lx on a log scale, the distance bar 0 to 100 cm.
+const LUX_MAX = 1000;
+const LUX_TICKS = [0, 10, 100, LUX_MAX];  // labelled lux values on the gauge and the light chart
+
+// Lux -> 0 to 1 along the scale (log, so 5 vs 8 lx and 150 vs 400 lx are all readable).
+const luxPart = (lux) => Math.min(1, Math.log10(1 + Math.max(lux, 0)) / Math.log10(1 + LUX_MAX));
+const DISTANCE_MAX_CM = 100;
 
 // Dolls that need help come first, then dolls with a connection problem.
 const ROW_ORDER = { help: 0, offline: 1, stale: 2, unknown: 3, online: 4 };
 
 // ---- Live: room and dolls ----
 
-function lightPlace(lux) {
-  let i = 1;
-  while (i < LUX_STEPS.length - 1 && lux > LUX_STEPS[i]) {
-    i++;
-  }
-  const part = Math.min(1, (lux - LUX_STEPS[i - 1]) / (LUX_STEPS[i] - LUX_STEPS[i - 1]));
-  return { angle: (180 - 36 * (i - 1 + part)) * Math.PI / 180, zone: LUX_ZONES[i - 1] };
+// Gauge: the angle runs from 180° (0 lx, far left) to 0° (LUX_MAX, far right) on the log scale (luxPart) round the centre
+// (130, 140). The nest cannot be asked for its dark flag, so the zone words say what the nest does.
+const GAUGE_RULE = `Dolls pause after ${DARK_HOLD_S} s under ${DARK_LUX} lx; restart after ${DARK_HOLD_S} s at ${BRIGHT_LUX} lx or more`;
+
+function gaugePoint(lux, radius) {
+  const angle = (180 - 180 * luxPart(lux)) * Math.PI / 180;
+  return [(130 + radius * Math.cos(angle)).toFixed(1), (140 - radius * Math.sin(angle)).toFixed(1)];
 }
+
+function arcPath(fromLux, toLux) {
+  return `M${gaugePoint(fromLux, 102).join(" ")} A102 102 0 0 1 ${gaugePoint(toLux, 102).join(" ")}`;
+}
+
+function lightZone(lux) {
+  return lux < DARK_LUX ? "Too dark · dolls pause" : lux < BRIGHT_LUX ? "In between · no change" : "Light enough";
+}
+
+// Fill in everything on the page that depends on the constants above.
+function drawLimits() {
+  byId("arc-dark").setAttribute("d", arcPath(0, DARK_LUX));
+  byId("arc-between").setAttribute("d", arcPath(DARK_LUX, BRIGHT_LUX));
+  byId("arc-light").setAttribute("d", arcPath(BRIGHT_LUX, LUX_MAX));
+  setText("gauge-max", `${LUX_MAX} lx+`);
+  const gauge = byId("light-marker").closest("svg");
+  for (const lux of LUX_TICKS.slice(1, -1)) {  // the two ends are already labelled in index.html
+    const [x, y] = gaugePoint(lux, 84);
+    gauge.append(svgText(x, y, String(lux), { "font-size": 9, fill: "var(--jp-grey)", "text-anchor": "middle" }));
+  }
+  setText("light-rule", GAUGE_RULE);
+  setText("near-label", `Near · under ${TEACHER_NEAR_CM} cm`);
+  setText("distance-max", `${DISTANCE_MAX_CM} cm+`);
+  document.documentElement.style.setProperty("--near", `${TEACHER_NEAR_CM / DISTANCE_MAX_CM * 100}%`);
+}
+drawLimits();
 
 // Light and teacher distance from the nest. Old values say "(old)", missing ones say so in
 // words, so a failed sensor or a silent nest never looks like a live reading.
@@ -40,13 +74,17 @@ function drawRoom(nest) {
     setText("light-zone", known ? "No reading" : "Waiting");
     setText("light-lux", "— lx");
   } else {
-    const place = lightPlace(lux);
-    // gauge centre (130, 140), radius 102
-    marker.setAttribute("cx", (130 + 102 * Math.cos(place.angle)).toFixed(1));
-    marker.setAttribute("cy", (140 - 102 * Math.sin(place.angle)).toFixed(1));
-    setText("light-zone", place.zone);
+    // the dot rides just outside the arc, so it never hides the narrow "in between" band
+    const [x, y] = gaugePoint(lux, 119);
+    marker.setAttribute("cx", x);
+    marker.setAttribute("cy", y);
+    setText("light-zone", lightZone(lux));
     setText("light-lux", `${Math.round(lux)} lx`);
   }
+
+  const spoken = `Light gauge: ${byId("light-zone").textContent}, ${byId("light-lux").textContent}`
+    + (lux === null ? "" : old) + `. ${GAUGE_RULE}`;
+  marker.closest("svg").setAttribute("aria-label", spoken);
 
   const bar = byId("teacher-marker");
   bar.style.visibility = distance === null ? "hidden" : "visible";
@@ -54,12 +92,14 @@ function drawRoom(nest) {
     setText("teacher-near", "Teacher near nest: —");
     setText("teacher-cm", "— cm");
   } else if (distance === null) {
-    setText("teacher-near", "Teacher near nest: no reading");
-    setText("teacher-cm", "No reading");
+    // the nest sends null when no echo comes back: nobody in range
+    setText("teacher-near", `Teacher near nest: No · nobody in range${old}`);
+    setText("teacher-cm", `Nobody in range${old}`);
   } else {
-    setText("teacher-near", `Teacher near nest: ${distance < TEACHER_NEAR_CM ? "Yes" : "No"}${old}`);
-    setText("teacher-cm", `${Math.round(distance)} cm${old}`);
-    bar.style.left = `${Math.min(distance, 400) / 400 * 100}%`;
+    const cm = Math.floor(distance);  // shown and compared as whole cm, so 39.6 is 39 and near
+    setText("teacher-near", `Teacher near nest: ${cm < TEACHER_NEAR_CM ? "Yes" : "No"}${old}`);
+    setText("teacher-cm", `${cm} cm${old}`);
+    bar.style.left = `${Math.min(cm, DISTANCE_MAX_CM) / DISTANCE_MAX_CM * 100}%`;
   }
 }
 
@@ -297,10 +337,11 @@ function drawRoomPast(scores, room) {
       }
     }
   }
-  byId("light-scatter").replaceChildren(scatterChart(light, 1200, " lx",
+  byId("light-scatter").replaceChildren(scatterChart(light, LUX_TICKS.map((v) => [v, v === LUX_MAX ? `${v} lx+` : `${v} lx`]), luxPart,
     "Session score against room light."));
   setText("light-link", linkText(correlation(light), "more light", "less light"));
-  byId("teacher-scatter").replaceChildren(scatterChart(teacher, 400, " cm",
+  byId("teacher-scatter").replaceChildren(scatterChart(teacher, [0, 50, DISTANCE_MAX_CM].map((v) => [v, v === DISTANCE_MAX_CM ? `${v} cm+` : `${v} cm`]),
+    (cm) => Math.min(cm, DISTANCE_MAX_CM) / DISTANCE_MAX_CM,
     "Session score against teacher distance from the nest."));
   setText("teacher-link", linkText(correlation(teacher), "teacher further", "teacher nearer"));
 }
@@ -343,10 +384,11 @@ function linkText(r, upWords, downWords) {
   return `r = ${r.toFixed(2)} · ${strength} link: ${r > 0 ? upWords : downWords} → higher score`;
 }
 
-// Scatter of session score (y, 0-100) against a room value (x, 0 to xMax). points = [{x, y, title}].
-function scatterChart(points, xMax, unit, description) {
+// Scatter of session score (y, 0-100) against a room value (x). ticks = [[value, label]] along the axis, place(x) = 0 to 1 across, past the
+// last tick dots sit on the edge. points = [{x, y, title}].
+function scatterChart(points, ticks, place, description) {
   const [left, right, top, bottom] = [30, 300, 8, 110];
-  const xOf = (x) => left + Math.min(Math.max(x, 0), xMax) / xMax * (right - left);
+  const xOf = (x) => left + place(x) * (right - left);
   const yOf = (y) => bottom - y / 100 * (bottom - top);
   const chart = svgPart("svg", { class: "scatter", viewBox: "0 0 310 130", role: "img",
                                  "aria-label": description });
@@ -357,9 +399,8 @@ function scatterChart(points, xMax, unit, description) {
   }
   chart.append(svgPart("line", { x1: left, y1: yOf(SCORE_PRACTISE), x2: right, y2: yOf(SCORE_PRACTISE),
                                  stroke: "var(--jp-red)", "stroke-dasharray": "4 3" }));
-  ["start", "middle", "end"].forEach((anchor, index) => {
-    const value = xMax * index / 2;
-    const text = `${Math.round(value)}${unit}`;
+  ticks.forEach(([value, text], index) => {
+    const anchor = index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle";
     chart.append(svgText(xOf(value), 124, text, { "font-size": 9, "text-anchor": anchor }));
   });
   for (const p of points) {
@@ -391,6 +432,7 @@ watchNodes((nodes) => {
   drawDolls(nodes);
 }, () => {
   setText("light-seen", "Not current");
+  document.querySelector(".light-gauge").setAttribute("aria-label", "Light gauge: not current");
   // Without the cloud no doll's state is known, so never show OK.
   for (const chip of document.querySelectorAll("#doll-rows .state")) {
     setChip(chip, "No server", "var(--jp-grey-soft)", "dashed");

@@ -82,7 +82,11 @@ inline bool open(HTTPClient& http, WiFiClient& plain, WiFiClientSecure& secure, 
     if (!ok) {
         return false;
     }
-    http.setReuse(false);  // a fresh connection every time: no half-dead connection left over
+    // https: ask the cloud to keep the line open ("keep-alive") and hang up ourselves with secure.stop()
+    // after the answer. With "Connection: close" Vercel cuts the line abruptly, and the ESP32's TLS code logs
+    // "ssl_client ... (-76) UNKNOWN ERROR CODE (004C)" while reading. Still a fresh connection every time.
+    // http (doll -> nest): a fresh connection every time, closed by the library.
+    http.setReuse(url.startsWith("https://"));
     http.setTimeout(timeout_ms);
     http.setConnectTimeout(timeout_ms);
     http.addHeader("Authorization", String("Bearer ") + LUMPI_LAN_KEY);
@@ -107,6 +111,7 @@ inline int request(const char* method, const String& url, const uint8_t* body, s
     const int code = stream != nullptr ? http.sendRequest(method, stream, length)
                                        : http.sendRequest(method, const_cast<uint8_t*>(body), length);
     answer = code > 0 ? http.getString() : HTTPClient::errorToString(code);
+    secure.stop();  // we hang up (see open()); does nothing after a plain http request
     http.end();
     return code;
 }

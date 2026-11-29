@@ -276,3 +276,16 @@ Still to do by the owner: new long LUMPI_LAN_KEY on Vercel and in every config/p
 - 2026-11-27 after dashboard review: missing lux/distance shows no reading (was NaN); help popup only for dolls 1 and 2 again. When deploying, reload open dashboard tabs (help field changed).
 - 2026-11-27 dashboard: light card shows no made-up reading before data; help popup keeps focus and now also on the session page; doll page never draws past scores as today (not browser-tested).
 - 2026-11-27 dashboard: Doll 2 drawn blue (was the alert red); light scatter to 2000 lx; gauge screen-reader text follows the reading; help OK saved in the browser; removed the fixed 'Cloud: no status yet'. Browser checks pass. Guide: docs/dashboard-guide.md.
+- 2026-11-28 live Discord test (M6): help event `webhook-test/1795873651` (doll 1) sent to https://lumpi.vercel.app/api/telemetry with the LAN key: 200 "added"; the same event again: 200 "duplicate". Discord showed "Doll 1 needs help (20:47) https://lumpi.vercel.app/" once (confirmed by screenshot). The Vercel LAN key matches the nest's private.h. Left: re-add LUMPI_DISCORD_WEBHOOK as "sensitive" (now "encrypted").
+
+## Nest on hardware; BH1750 replaced by an LDR; E8 = own OLED driver (2026-11-29)
+
+- Nest firmware uploaded and booted: CA set, free flash 1184 KB, flash write 168 KB/s (2 dolls need 64), largest RAM block
+  110580, Wi-Fi up, room events 200 into Supabase (rows checked), dark test passed (2 lx -> DARK, 16 lx -> light again).
+  `ssl_client ... (-76)` after each send is the server closing the connection after its 200: harmless.
+- Dolls' `LUMPI_GATEWAY_URL` set to the nest's address `http://10.61.117.68` (hotspot "Biotin B7"); doll + doll_2 build.
+- BH1750 failed (SCL leaking to ground, see `docs/firmware-review.md` 4b). Owner's decision: LDR on GPIO 35 for light,
+  E8 moved first to the HC-SR04, then (same day, owner) to our own OLED driver `src/drivers/oled.h` (nest + doll,
+  SSD1306/SH1106, IPA glyphs, card screens). LDR and HC-SR04 kept as minimal plain code. `ssl_client (-76)` log fixed
+  (TLS closed before `http.end()`). Nest re-uploaded as `nest_sh1106`: LDR 16 lx, screen answered. Guide update delegated.
+- Next: upload `s2c_distance` and `s4_nest_check`, then the nest again, then doll 1 (stage 9).

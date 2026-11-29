@@ -64,7 +64,7 @@ Wire only the part being tested. Files are in `src/bench/1_doll_parts/`, named `
 | 1.3 | `s1c_rfid` | RC522 RFID (SPI 18/19/23, SS 27). **3.3 V only** | Hold a tag 1-3 cm away | Uppercase UID printed. Save each book's UID. Version `0x00`/`0xFF` = wiring or power fault |
 | 1.4 | `s1d_microphone` | INMP441 mic (SCK 26, WS 25, SD 34, L/R GND) | Speak, clap, be quiet | `Peak` rises and falls with sound. Always 0 = check SD and L/R |
 | 1.5 | `s1e_i2c_scan` | I2C bus (SDA 32, SCL 33) | Connect the OLED | Scan finds `0x3C` |
-| 1.6 | `s1f_screen` or `s1f_screen_sh1106` | Screen | Pick the env for your screen chip | `LUMPI` and a seconds counter on screen. Blank = run 1.5 first |
+| 1.6 | `s1f_screen` or `s1f_screen_sh1106` | Screen (own driver `src/drivers/oled.h`) | Pick the env for your screen chip | A card: lit `LUMPI` title bar, round-cornered frame, seconds counter, IPA `θɪŋ ʃɔː`. Shifted 2 px = other env. Blank = run 1.5 first |
 | 1.7 | `s1g_servos` | Arm (21), tongue (22), STOP (14), servo power from the **separate 5 V charger** | Horns off. Type `a1500`, `t1500`, then `a1400`/`a1600`, then `x` | Servos move and go limp after 3 s or on STOP / `x` |
 | 1.8 | `s1h_speaker` | MAX98357A (BCLK 16, LRC 17, DIN 5) | First **Upload Filesystem Image**, then Upload | `data/audio/song.wav` plays on repeat |
 | 1.9 | `s1i_mic_to_speaker` | mic + speaker together (as 1.4 and 1.8) | Upload, press RECORD (or type `r`), speak 3 s | you hear your own voice back, clear |
@@ -79,10 +79,10 @@ Files are in `src/bench/2_nest_parts/`, named `2a_...` to `2f_...`.
 
 | # | Env | Part | Do | Pass when |
 |---|---|---|---|---|
-| 2.1 | `s2a_i2c_scan` | I2C bus (SDA 21, SCL 22) | Connect light sensor and OLED | Scan finds `0x23` (light) and `0x3C` (OLED). `0x5C` = light sensor ADDR is high |
-| 2.2 | `s2b_light` | BH1750 light | Cover it, then shine a light | Lux falls, then rises |
+| 2.1 | `s2a_i2c_scan` | I2C bus (SDA 21, SCL 22) | Connect the OLED | Scan finds `0x3C` (OLED). The light sensor is an LDR now, not on I2C |
+| 2.2 | `s2b_light` | LDR light: 3.3 V -> LDR -> GPIO 35 -> 10k -> GND | Room light, cover it, then shine a torch | Room about 16 lx `bright` (ADC ~345 in our room); covered `DARK`; torch ~100 lx. `NO READING: 3.3 V` = 10k missing. Calibrate `ldr_r10_ohm` in `src/drivers/real_io.cpp` against a phone lux app |
 | 2.3 | `s2c_distance` | HC-SR04 distance (ECHO through the 1k/2k divider, **never 5 V straight in**) | Hold a flat target at 20, 50, 100 cm | Reading follows the target. `No echo` = timeout, not zero |
-| 2.4 | `s2d_screen` or `s2d_screen_sh1106` | Screen | Pick the env for your screen chip | `LUMPI` and a seconds counter |
+| 2.4 | `s2d_screen` or `s2d_screen_sh1106` | Screen (own driver `src/drivers/oled.h`) | Pick the env for your screen chip | Same card as 1.6 |
 | 2.5 | `s2e_ack_button` | ACK button | Press, hold, release | One debounced press per click; holding does not add presses |
 | 2.6 (optional) | `s2f_bme280_optional` | BME280 spare sensor | Warm it with your hand | Temperature, humidity, pressure; temperature rises |
 
@@ -105,7 +105,7 @@ Proves the parts do not fight each other (shared power, I2C, SPI, I2S).
 1. Wire light, OLED, distance and ACK as in `config/settings.h` (`gateway_pins`).
 2. Upload env `s4_nest_check` (or `s4_nest_check_sh1106`). File: `src/bench/4_full_nest/4_nest_check.cpp`.
 3. Open the interactive monitor.
-4. Follow the prompts, about 1 minute: cover the light sensor, put a hand in front of the distance sensor, press ACK, answer y/n for the screen.
+4. Follow the prompts, about 1 minute: cover the LDR, put a hand in front of the distance sensor, press ACK, answer y/n for the screen.
 5. Pass when the summary shows every part OK.
 
 ---
@@ -273,7 +273,7 @@ Pass: every binary prints `PASS` / `0 failure(s)`.
 | 9.6 | Feedback + IPA + safety (D6, D7, D11) | Trigger grades 1, 2 (with wrong words), 3, 4 | Each command shows OLED text (IPA glyphs, never `?`), moves arm/tongue and stops pulses within 3 s; flipping servo 5 V toggle switch makes servos limp at once |
 | 9.7 | Mistakes + teacher call (D8, D9) | Miss the same word/sound 5 times; hold STOP 2 s while proposal shows; press ACK on nest | `CSV,count` counts 1..5 (absent words unchanged); at 5 OLED shows `Call your teacher? Hold STOP`; 2 s hold sends `/v1/help` -> command 7 -> ACK -> command 8 + wave |
 | 9.8 | Quiet mode (D10) | Short STOP press (< 2 s); stay quiet, then talk loudly 1 s; repeat within 30 s | OLED shows `Quiet mode`; quiet = nothing; 1 s loud = command 5 (`Shh` + gesture); second loud within 30 s = nothing |
-| 9.9 | Dark room (D11b) | Cover nest BH1750 (< 10 lx for 3 s), also mid-recording; uncover (>= 15 lx for 3 s); unplug BH1750 | Within ~4 s OLED shows `Too dark: please turn on the light`, `CSV,dark,1,1`, inputs blocked, mid-recording cancelled; uncover restores within ~6 s; unplugged sensor never blocks |
+| 9.9 | Dark room (D11b) | Cover the nest's LDR (< 5 lx for 3 s), also mid-recording; uncover (>= 8 lx for 3 s); unplug the 10k resistor | Within ~4 s OLED shows `Too dark: please turn on the light`, `CSV,dark,1,1`, inputs blocked, mid-recording cancelled; uncover restores within ~6 s; unplugged sensor never blocks |
 | 9.10 | Recovery + 2 dolls (D12, D13) | Pull nest power mid-reading; kill Wi-Fi 2 min; power-cycle doll; read on `doll` and `doll_2` together | Recovers without hands; both dolls get independent grades and appear separately on dashboard |
 
 Spoken phrases: `data_doll/phrases/*.wav` (already made; remake with `tools/make_phrases.py`).
@@ -301,7 +301,7 @@ Pass: `0 failure(s)`. It also feeds the nest's reply into the doll's own parser.
 
 | # | Do | Pass when |
 |---|---|---|
-| 10.1 | Upload, open Monitor | `CA set yes`, `Free flash` over 920 KB, `CSV,boot,0,...`, then `Nest address http://<ip>` |
+| 10.1 | Upload, open Monitor | `CA set yes`, `Light (LDR) GPIO 35, <n> lux`, `Free flash` over 920 KB, `CSV,boot,0,...`, then `Nest address http://<ip>` |
 | 10.2 | Read `Flash write speed` | 64 KB/s or more. Under 64 = two dolls at once may lose chunks: tell Tanakit |
 | 10.3 | Read `Largest free RAM block` | over 45000 |
 | 10.4 | Wait 60 s | `CSV,beat,0,...` every 60 s; dashboard shows the nest's room data |
@@ -331,9 +331,9 @@ head -c 8192 /dev/zero > /tmp/chunk.bin
 | 10.13 | `curl "$NEST/v1/help?node=1"` | `waiting`; monitor `HELP`; Discord + dashboard popup |
 | 10.14 | stand in front of the distance sensor | OLED shows `Doll 1: HELP n s` and `Press ACK = coming` |
 | 10.15 | press ACK, ask 10.13 again | `coming`; monitor `CSV,ack,1,<s>` |
-| 10.16 | cover the light sensor 4 s, then `curl -X POST "$NEST/v1/presence?node=1&present=1&fsr=2000&mode=read"` | `dark`; 10.7 with `attempt=2` -> 409 `dark: ...` |
+| 10.16 | cover the LDR 4 s, then `curl -X POST "$NEST/v1/presence?node=1&present=1&fsr=2000&mode=read"` | `dark`; 10.7 with `attempt=2` -> 409 `dark: ...` |
 | 10.17 | uncover 4 s, ask 10.16 again | `ok`; `CSV,dark,0,0,...` |
-| 10.18 | unplug the light sensor, reboot | nothing is ever `dark` |
+| 10.18 | unplug the 10k resistor (GPIO 35 reads 3.3 V), reboot | boot shows `Light (LDR) ... NO READING`; nothing is ever `dark`. (Unplugging the LDR itself reads 0 V = dark, on purpose: the dolls say "Too dark") |
 | 10.19 | `curl -X POST "$NEST/v1/presence?node=1&present=0&fsr=0&mode=quiet"`, then `curl -X POST "$NEST/v1/noise?node=1&db=80&peak=20000"` twice | `command,5`, then `ok` (30 s cooldown) |
 
 ### 10d. With real dolls

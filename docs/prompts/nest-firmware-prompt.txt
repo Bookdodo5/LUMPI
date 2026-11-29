@@ -12,7 +12,7 @@ The system in 5 lines:
   where an AI hears the sounds; the cloud finds which stretch of the page was read and grades it.
 - The nest decides in real time (dark room blocks all dolls, too noisy, ACK), forwards the grade lines
   and word clips to the doll, and passes the doll's teacher call to the dashboard.
-- Its own sensors: BH1750 light and HC-SR04 teacher distance; OLED + ACK button for the teacher.
+- Its own sensors: LDR light and HC-SR04 teacher distance; OLED + ACK button for the teacher.
 - It sends room/doll events to the dashboard (cloud), keeping them in flash while offline.
 Board: ESP32-WROOM-32 (platformio.ini: board = esp32dev, no PSRAM). 520 kB SRAM in total, much
 less free with Wi-Fi + TLS (measure at boot): recordings live in FLASH, not RAM (feature N2).
@@ -29,11 +29,11 @@ docs/t07-cloud-pipeline-work-log.md, docs/prompts/doll-firmware-prompt.txt (the 
 
 2. HARDWARE (pins: config/settings.h, namespace gateway_pins; never type a number in app code)
 Part                        Pins                             Notes
-BH1750 light                SDA 21, SCL 22, I2C 0x23         hardware::light_read() in real_io.cpp
-HC-SR04 distance            TRIG 26, ECHO 27 (1k/2k divider) hardware::read_distance_cm(), NAN = no echo
-OLED SSD1306 (or SH1106)    same I2C bus, 0x3C               teacher's private screen
+LDR light                   3.3V-LDR-GPIO 35-10k-GND (ADC1)  hardware::light_read() in real_io.cpp
+HC-SR04 distance            TRIG 26, ECHO 27 (1k/2k divider) hardware::distance_begin() once, then read_distance_cm(), NAN = no echo
+OLED SSD1306 (or SH1106)    SDA 21, SCL 22, 0x3C             teacher's private screen, own driver src/drivers/oled.h
 ACK button                  32, INPUT_PULLUP, pressed = LOW  ISR (E2)
-Thresholds: room::dark_lux (10 lx), room::teacher_margin_cm (40 cm). BME280 (s2f): spare, unused.
+Thresholds: room::dark_lux (5 lx), room::teacher_margin_cm (40 cm). BME280 (s2f): spare, unused.
 Every part optional at start-up (missing sensor = null, never 0). M1 sensors on the nest: light
 + distance (2 types; the doll has 3). Both must work.
 
@@ -72,9 +72,9 @@ CHANGED/NEW against the bench (both boards follow these):
 - /v1/word_clip: word = a page word index from a W line marked "1". The nest fetches at most 3
   wrong-word clips (worst first) BEFORE it publishes the result. 16 kHz 16-bit mono WAV, 44-byte
   header, sent with Content-Length. 409 = no clip (OLED only).
-- DARK ROOM BLOCKS EVERYTHING (owner). The NEST decides from its BH1750: dark after lux stays
+- DARK ROOM BLOCKS EVERYTHING (owner). The NEST decides from its LDR: dark after lux stays
   below room::dark_lux for 3 s; bright again after lux stays at or above room::bright_lux (NEW,
-  15 lx: the gap is the hysteresis) for 3 s. No light reading (sensor missing, NAN) = NOT
+  8 lx: the gap is the hysteresis) for 3 s. No light reading (sensor missing, NAN) = NOT
   dark, never blocks. The doll learns it from the "dark" replies above (presence is its fast
   poll) and goes back to normal on the next "ok". While dark the doll starts no reading, quiet
   mode or teacher call, quiet mode pauses (no noise reports), and the OLED says "Too dark: please
@@ -235,7 +235,7 @@ N11 Self-recovery (robustness 3/3): Wi-Fi watchdog (reconnect; restart if down 5
    reading in flight), task watchdog on every task, reset reason in CSV, outbox and nothing else
    kept over a reboot (dolls get 409 and recover). Test: pull power, router off/on, cloud off.
 N12 Optional: /v1/book proxy (doll D3). N13 Optional E6: ArduinoOTA, password LUMPI_LAN_KEY.
-E8 = the nest's BH1750 driver (src/drivers/real_io.cpp); the doll uses the MFRC522 library.
+E8 = our own OLED driver (src/drivers/oled.h), used by the nest and the doll; the doll uses the MFRC522 library.
 Earned by hardware testing, not by code alone: M1-M5, scalability, robustness, functionality,
 field testing (24 h run), metrics, demo. M6 notification (Discord on each help event) is a
 CLOUD task (api/lumpi.py has none yet), not firmware.
@@ -273,7 +273,7 @@ Nest files (create only these; line counts are my ESTIMATES, not limits):
                                ACK ISR attach, Wi-Fi watchdog, CSV printing (~220 lines)
 - plus the shared-header edits of section 3 and the Stream overload in lumpi_net.h (~15 lines)
 Env "nest": build_src_filter = ${bench.build_src_filter} +<app/gateway/nest.cpp>;
-lib_deps = adafruit/Adafruit SSD1306@2.5.13 (SH1106: Adafruit SH110X@2.1.15 + -DUSE_SH1106).
+No screen library: the OLED uses src/drivers/oled.h (SH1106: -DUSE_SH1106).
 Use the APIs the bench already compiles with (HTTPClient, WiFiClientSecure, LittleFS, Wire).
 
 7. WORKING METHOD
@@ -299,7 +299,7 @@ safety stop on the dolls, the doll counts mistakes and sends the teacher call.
 1. Teacher presence: the proposal said it is "never uploaded", but room events upload
    distance_cm and the dashboard charts it. Keep uploading / send null / send only near-far?
 2. room::teacher_margin_cm (40): read as "teacher nearer than 40 cm". Confirm the meaning.
-3. Settled: dark below 10 lx, bright from 15 lx, 3 s delay (config/settings.h).
+3. Settled (2026-11-29): dark below 5 lx, bright from 8 lx, 3 s delay (config/settings.h).
 4. Vercel's LUMPI_LAN_KEY is 7 characters (work log): replace with a long random key before E5.
 5. AI cold start (34-45 s) answers "4,0": warm the Runpod worker before class (ops, not firmware).
 Report notes (no choice needed): HTTPS replaced MQTT (E5 wording); audio goes to the cloud AI;

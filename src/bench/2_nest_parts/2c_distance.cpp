@@ -7,35 +7,20 @@
 // Hold a flat target at 20, 50, 100 cm. Reading should follow the target.
 // "No echo" means timeout, not a distance of zero.
 // Output: a row every 500 ms: time | echo time in us | distance in cm | verdict.
-// distance = echo time x 0.0343 cm/us (speed of sound) / 2 (there and back).
+// distance = echo time / 58 us per cm (speed of sound, there and back).
+// Uses the same driver as the nest firmware (src/drivers/real_io.cpp).
 // Guide: https://lumpi-build-guide.vercel.app/gateway/distance
 #include <Arduino.h>
 #include "settings.h"  // all pins live in config/settings.h
 #include "monitor.h"
+#include "real_io.h"  // hardware::read_distance_cm(), the same code the nest firmware runs
 
-const int triggerPin = gateway_pins::trig;
-const int echoPin = gateway_pins::echo;
 int rows = 0;  // table rows printed; the header repeats every 20
-
-// Sends one sound pulse; returns the echo time in microseconds, 0 = no echo.
-unsigned long measureEcho() {
-    // Tell the sensor to send a sound pulse.
-    digitalWrite(triggerPin, LOW);
-    delayMicroseconds(2);
-    digitalWrite(triggerPin, HIGH);
-    delayMicroseconds(10);
-    digitalWrite(triggerPin, LOW);
-
-    // Measure the round-trip time. Give up after 30000 microseconds.
-    return pulseIn(echoPin, HIGH, 30000);
-}
 
 void setup() {
     Serial.begin(115200);
     delay(500);
-    pinMode(triggerPin, OUTPUT);
-    pinMode(echoPin, INPUT);
-    digitalWrite(triggerPin, LOW);
+    hardware::distance_begin();
 
     monitor::title("STAGE 2c: DISTANCE SENSOR",
                    "the HC-SR04 measures how far away a flat object is.",
@@ -43,12 +28,13 @@ void setup() {
     monitor::section("WIRING (HC-SR04 -> ESP32)");
     monitor::item("VCC", "USB 5V");
     monitor::item("GND", "GND");
-    monitor::item("TRIG", "GPIO%d", triggerPin);
-    monitor::item("ECHO", "1k resistor -> GPIO%d -> 2k resistor -> GND", echoPin);
+    monitor::item("TRIG", "GPIO%d", gateway_pins::trig);
+    monitor::item("ECHO", "1k resistor -> GPIO%d -> 2k resistor -> GND", gateway_pins::echo);
     monitor::item("Never", "ECHO straight to a GPIO (it is 5V)");
 
     monitor::section("STARTUP CHECK (point it at a wall within 1 m)");
-    unsigned long first = measureEcho();
+    unsigned long first = 0;
+    hardware::read_distance_cm(&first);
     monitor::item("First echo", "%lu us", first);
     if (first == 0) {
         monitor::fail("no echo came back",
@@ -58,17 +44,17 @@ void setup() {
 }
 
 void loop() {
-    unsigned long echoTime = measureEcho();
+    unsigned long echoTime = 0;
+    const float distanceCm = hardware::read_distance_cm(&echoTime);
     if (rows % 20 == 0) {
         Serial.println("\n  time s |  echo us | distance | verdict");
         Serial.println("  -------+----------+----------+--------------------------------------");
     }
     rows++;
-    if (echoTime == 0) {
+    if (isnan(distanceCm)) {
         Serial.printf("  %6.1f |        0 |        - | NO ECHO: nothing in range, or check wires\n",
                       millis() / 1000.0);
     } else {
-        float distanceCm = echoTime * 0.0343f / 2;
         Serial.printf("  %6.1f | %8lu | %5.1f cm | target seen\n", millis() / 1000.0, echoTime, distanceCm);
     }
     delay(500);

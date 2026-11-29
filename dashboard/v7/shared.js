@@ -287,11 +287,23 @@ function bookParts(values) {
   return parts;
 }
 
-// Help popup: shows when a child presses help on a doll. OK only hides it on this screen;
+// Help popup: shows when a child presses help on a doll. OK only hides it in this browser;
 // the dashboard never sends anything back to the doll.
-const helpSeen = {};  // node_id -> the help press the teacher already answered
+const HELP_SEEN = "lumpi-help-seen";  // saved in the browser: {node_id: the help press already answered}
+
+const helpSeen = {};  // the same, in memory: still works if the browser blocks storage
+
+// Adds what is saved (another tab may have added to it). Bad or blocked storage is ignored.
+function loadHelpSeen() {
+  try {
+    Object.assign(helpSeen, JSON.parse(localStorage.getItem(HELP_SEEN)));
+  } catch (error) {
+    console.warn(error);
+  }
+}
 
 function drawHelpPopup(popup, nodes) {
+  loadHelpSeen();
   const pending = nodes.filter((node) => DOLL_IDS.includes(node.node_id)
     && node.needs_help && node.help_at !== helpSeen[node.node_id]);
   const key = JSON.stringify(pending.map((node) => [node.node_id, node.help_at, ...bookParts(node.values)]));
@@ -308,10 +320,16 @@ function drawHelpPopup(popup, nodes) {
     [` · asked at ${clockTime(doll.help_at)}`, ...bookParts(doll.values)].join(" · ")));
   const ok = el("button", { type: "button" }, "OK, I am going");
   ok.addEventListener("click", () => {
+    loadHelpSeen();
     for (const doll of pending) {
       helpSeen[doll.node_id] = doll.help_at;
     }
     popup.hidden = true;
+    try {
+      localStorage.setItem(HELP_SEEN, JSON.stringify(helpSeen));
+    } catch (error) {
+      console.warn(error);  // storage blocked or full: remembered in this tab only
+    }
   });
   popup.replaceChildren(el("div", { class: "popup-title" }, "⚑ A child needs help"), ...lines, ok);
 }

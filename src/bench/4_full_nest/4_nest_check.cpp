@@ -4,88 +4,65 @@
 // Then open the monitor so you can type answers:
 //   pio device monitor -b 115200 --echo --eol LF --filter send_on_enter
 //
-// It runs top to bottom, about 1 minute. Some steps ask you to act (cover the light
-// sensor, hold your hand in front of the distance sensor, press ACK) or to answer y/n.
+// It runs top to bottom, about 1 minute. Some steps ask you to act (cover the LDR,
+// hold your hand in front of the distance sensor, press ACK) or to answer y/n.
 // Type s + Enter to skip a step. A summary of every part is printed at the end.
 // Then LIVE DATA every 0.5 s: light (lux + DARK/bright at room::dark_lux),
 // distance in cm, and ACK presses since the last row.
 //
 // Wiring (guide: https://lumpi-build-guide.vercel.app/reference/pins):
-//   BH1750 light + OLED  SDA 21, SCL 22, VCC 3.3 V, BH1750 ADDR to GND
+//   LDR light            3.3 V -> LDR -> GPIO 35 -> 10k -> GND
+//   OLED                 SDA 21, SCL 22, VCC 3.3 V
 //   HC-SR04 distance     TRIG 26, ECHO -> 1k -> GPIO 27 -> 2k -> GND, VCC 5 V
 //   ACK button           GPIO 32 -> button -> GND
 // Named here so PlatformIO links them; check_tools.h (src/drivers/) uses them.
 #include <WiFi.h>
 #include <Wire.h>
-#ifdef USE_SH1106
-#include <Adafruit_SH110X.h>
-#else
-#include <Adafruit_SSD1306.h>
-#endif
 #include "check_tools.h"
 #include "monitor.h"
+#include "real_io.h"  // the nest firmware's own LDR and HC-SR04 code
 
 using namespace check;
 
 // ---------------------------------------------------------------------------
-// BH1750 light sensor (I2C address 0x23)
+// LDR light sensor (GPIO 35)
 // ---------------------------------------------------------------------------
-bool read_lux(float& lux) {
-    if (Wire.requestFrom(uint8_t(0x23), uint8_t(2)) != 2) return false;
-    const int high = Wire.read(), low = Wire.read();  // high byte first
-    lux = ((high << 8) | low) / 1.2f;                  // datasheet: 1.2 counts per lux
-    return true;
-}
-
 void check_light() {
-    Serial.println("\n== BH1750 light sensor ==");
-    Wire.beginTransmission(0x23);
-    Wire.write(0x10);  // command: measure continuously, high resolution
-    if (Wire.endTransmission() != 0) {
-        fail("BH1750 reading", "not tested: no answer at 0x23 (see the I2C lines above)");
-        return;
-    }
-    delay(200);  // the first measurement takes up to 180 ms
+    Serial.println("\n== LDR light sensor (GPIO 35) ==");
     float bright = 0;
-    if (!read_lux(bright)) {
-        fail("BH1750 reading", "answers its address but sends no reading: loose SDA/SCL contact?");
+    int raw = 0;
+    if (!hardware::light_read(bright, &raw)) {
+        fail("LDR reading", "GPIO 35 reads 3.3 V: the 10k resistor from GPIO 35 to GND is missing");
         return;
     }
-    Serial.printf("   Light now: %.0f lux\n", bright);
+    Serial.printf("   Light now: %.0f lux (ADC %d)\n", bright, raw);
     if (bright < 10) {
-        fail("BH1750 reading", "under 10 lux: turn on the room light (or the sensor is covered) and run again");
+        fail("LDR reading", "under 10 lux: turn on the room light, check the LDR's 3.3 V leg, and run again");
         return;
     }
-    if (!ready("Cover the light sensor completely with your hand")) {
-        skip("BH1750 reading", String(bright, 0) + " lux, cover test skipped");
+    if (!ready("Cover the LDR completely with your finger")) {
+        skip("LDR reading", String(bright, 0) + " lux, cover test skipped");
         return;
     }
     float covered = bright;
-    if (wait_until([&] { return read_lux(covered) && covered < bright * 0.3f; }, 10)) {
-        pass("BH1750 reading", String(bright, 0) + " lux open, " + String(covered, 0) + " lux covered");
+    if (wait_until([&] { return hardware::light_read(covered) && covered < room::dark_lux; }, 10)) {
+        pass("LDR reading", String(bright, 0) + " lux open, " + String(covered, 0) + " lux covered");
     } else {
-        fail("BH1750 reading", String("still ") + String(covered, 0) + " lux when covered: is the sensor window facing out, not taped?");
+        fail("LDR reading", String("still ") + String(covered, 0) + " lux when covered: is the LDR fully covered?");
     }
 }
 
 // ---------------------------------------------------------------------------
-// HC-SR04 distance sensor
+// HC-SR04 distance sensor (src/drivers/real_io.cpp)
 // ---------------------------------------------------------------------------
-float distance_cm() {  // -1 = no echo within 30 ms (nothing closer than about 5 m)
-    digitalWrite(gateway_pins::trig, LOW);
-    delayMicroseconds(2);
-    digitalWrite(gateway_pins::trig, HIGH);  // a 10 us pulse starts one measurement
-    delayMicroseconds(10);
-    digitalWrite(gateway_pins::trig, LOW);
-    const unsigned long echo_us = pulseIn(gateway_pins::echo, HIGH, 30000);
-    return echo_us ? echo_us * 0.0343f / 2 : -1;  // sound: 0.0343 cm/us, there and back
+float distance_cm() {  // -1 = no echo (nothing closer than about 5 m)
+    const float cm = hardware::read_distance_cm();
+    return isnan(cm) ? -1 : cm;
 }
 
 void check_distance() {
     Serial.println("\n== HC-SR04 distance sensor (TRIG 26, ECHO 27) ==");
-    pinMode(gateway_pins::trig, OUTPUT);
-    digitalWrite(gateway_pins::trig, LOW);
-    pinMode(gateway_pins::echo, INPUT);
+    hardware::distance_begin();
     delay(60);
     if (digitalRead(gateway_pins::echo) == HIGH) {
         fail("HC-SR04 echo", "ECHO is HIGH while idle: check the 1k/2k divider (2k must go to GND) and the GND wire");
@@ -151,21 +128,20 @@ void setup() {
     monitor::title("STAGE 4: FULL NEST CHECK", "every nest part, with all of them wired at once.",
                    "the SUMMARY at the end has no FAIL lines.");
     monitor::section("WIRING (config/settings.h, gateway_pins)");
-    monitor::item("I2C (light, OLED)", "SDA GPIO%d, SCL GPIO%d, VCC 3.3V", gateway_pins::sda, gateway_pins::scl);
-    monitor::item("BH1750 ADDR", "GND (address 0x23)");
+    monitor::item("LDR light", "3.3V -> LDR -> GPIO%d -> 10k -> GND", gateway_pins::ldr);
+    monitor::item("I2C (OLED)", "SDA GPIO%d, SCL GPIO%d, VCC 3.3V", gateway_pins::sda, gateway_pins::scl);
     monitor::item("HC-SR04 TRIG", "GPIO%d, VCC 5V", gateway_pins::trig);
     monitor::item("HC-SR04 ECHO", "1k -> GPIO%d -> 2k -> GND", gateway_pins::echo);
     monitor::item("ACK button", "GPIO%d -> button -> GND", gateway_pins::ack);
     check_boot_power();
     check_wifi_radio();
     const Device devices[] = {
-        {0x23, "BH1750 light", true},
         {0x3C, "OLED", true},
         {0x76, "BME280 (optional)", false},
     };
     check_i2c_bus(gateway_pins::sda, gateway_pins::scl, devices);
     check_light();
-    check_screen("NEST");
+    check_screen("NEST", gateway_pins::sda, gateway_pins::scl);
     check_distance();
     check_ack();
     print_summary("NEST");
@@ -203,7 +179,7 @@ void loop() {
             Serial.println("--------" "-+-" "------------------------" "-+-" "-------------" "-+-" "---------");
         }
         float lux = 0;
-        const bool lit = read_lux(lux);
+        const bool lit = hardware::light_read(lux);
         const String light = lit ? String(lux, 0) : String("--");
         const char* verdict = !lit ? "      " : lux < room::dark_lux ? "DARK  " : "bright";
         const float cm = distance_cm();

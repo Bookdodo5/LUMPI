@@ -46,3 +46,10 @@ sensor_7 SUCCESS
 - Decision 2026-11-20: PREVIOUS/NEXT buttons replaced by a page knob (potentiometer as a dial): wiper GPIO 36 (VP), outer legs 3.3 V and GND. GPIO 39 and 15 free. settings.h: doll_pins::page_knob = 36.
 - sensor_1 (env buttons) rewritten: RECORD ISR + STOP polled + knob dial. Compiles. doll_check, doll_check_sh1106, motion compile. Not tested on hardware.
 - Decision 2026-11-20: RESUME = hold RECORD + STOP together for 2 s (both released and held again after the stop). Guide updated, not deployed.
+
+2026-11-29
+
+- nest_boot SUCCESS (flash 1184 KB, 168 KB/s, RAM block 110580, events 200)
+- nest_dark SUCCESS with the BH1750 (2 lx -> DARK, 16 lx -> light again)
+- BH1750 NO: SCL 1.6-2.5 V at rest (ESP32 in reset), Wire error 263. Module broken, replaced by an LDR
+- s2b_light (LDR, 10k) SUCCESS: room ADC ~345 (~16 lx), torch ~1100, responds to cover/light

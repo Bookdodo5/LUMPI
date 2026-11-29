@@ -46,6 +46,7 @@ constexpr int scl = 22;
 constexpr int trig = 26;  // VIN side of the board
 constexpr int echo = 27;  // through the 1k/2k divider
 constexpr int ack = 32;   // needs the internal pull-up, so not 34-39
+constexpr int ldr = 35;   // light: 3.3 V -> LDR -> GPIO 35 -> 10k -> GND (ADC1, works with Wi-Fi)
 }
 
 // Doll pin map from the LUMPI build guide (reference/pins). Doll code uses only doll_pins.
@@ -82,8 +83,8 @@ constexpr int tongue_b_us = 1620;          // NEW: tongue move B
 }
 
 namespace room {
-constexpr float dark_lux = 10.0f;          // dark below this for 3 s (5 lx hysteresis below bright_lux)
-constexpr float bright_lux = 15.0f;        // NEW: bright again at or above this for 3 s (owner-set 15 lx)
+constexpr float dark_lux = 5.0f;           // dark below this for 3 s (3 lx hysteresis below bright_lux; owner, 2026-11-29)
+constexpr float bright_lux = 8.0f;         // bright again at or above this for 3 s (owner-set 8 lx, 2026-11-29)
 constexpr uint32_t dark_hold_ms = 3000;    // NEW: dark/bright state changes only after holding for 3 s
 constexpr float teacher_margin_cm = 40.0f;
 }

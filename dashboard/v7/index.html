@@ -27,10 +27,6 @@
         <span id="nest-dot" class="dot"></span>
         <span id="nest-text">Connecting…</span>
       </span>
-      <span class="status">
-        <span class="dot cloud"></span>
-        <span title="The nest does not report its cloud queue yet (T06/T07).">Cloud: no status yet</span>
-      </span>
     </span>
   </div>
 </header>
@@ -127,12 +123,10 @@
       <div class="room today-only">
         <div class="between"><span class="label">Light</span><span id="light-seen" class="note">—</span></div>
         <svg class="light-gauge" viewBox="0 0 260 170" role="img"
-             aria-label="Light gauge around a lit lamp. The marker sits in the green Normal zone, between Too dark on the left and Too bright on the right.">
-          <path d="M28 140 A102 102 0 0 1 47.5 80" fill="none" stroke="var(--jp-red)" stroke-width="18"/>
-          <path d="M47.5 80 A102 102 0 0 1 98.5 43" fill="none" stroke="var(--jp-warn)" stroke-width="18"/>
-          <path d="M98.5 43 A102 102 0 0 1 161.5 43" fill="none" stroke="var(--jp-ok)" stroke-width="18"/>
-          <path d="M161.5 43 A102 102 0 0 1 212.5 80" fill="none" stroke="var(--jp-warn)" stroke-width="18"/>
-          <path d="M212.5 80 A102 102 0 0 1 232 140" fill="none" stroke="var(--jp-red)" stroke-width="18"/>
+             aria-label="Light gauge: waiting for a reading">
+          <path id="arc-dark" fill="none" stroke="var(--jp-red)" stroke-width="18"/>
+          <path id="arc-between" fill="none" stroke="var(--jp-warn)" stroke-width="18"/>
+          <path id="arc-light" fill="none" stroke="var(--jp-ok)" stroke-width="18"/>
           <g transform="translate(108,70) scale(0.72)">
             <g stroke="var(--jp-warn)" stroke-width="2.5" stroke-linecap="round">
               <line x1="32" y1="3" x2="32" y2="9"/>
@@ -147,15 +141,16 @@
             <rect x="22" y="66" width="20" height="6" rx="1" fill="var(--jp-grey)"/>
             <rect x="25" y="74" width="14" height="6" rx="1" fill="var(--jp-grey)"/>
           </g>
-          <circle id="light-marker" cx="147.7" cy="39.6" r="10" visibility="hidden"
+          <circle id="light-marker" cx="130" cy="21" r="6" visibility="hidden"
                   fill="var(--jp-white)" stroke="var(--jp-black)" stroke-width="3"/>
           <text id="light-zone" x="130" y="12" font-size="12" font-weight="700"
                 fill="var(--jp-black)" text-anchor="middle">Waiting</text>
           <text id="light-lux" x="130" y="160" font-size="20" font-weight="700"
                 font-family="var(--jp-font-display)" fill="var(--jp-black)" text-anchor="middle">— lx</text>
-          <text x="34" y="162" font-size="12" fill="var(--jp-grey)" text-anchor="middle">Too dark</text>
-          <text x="226" y="162" font-size="12" fill="var(--jp-grey)" text-anchor="middle">Too bright</text>
+          <text x="34" y="162" font-size="12" fill="var(--jp-grey)" text-anchor="middle">0 lx</text>
+          <text x="226" y="162" font-size="12" fill="var(--jp-grey)" text-anchor="middle"><tspan id="gauge-max">200 lx+</tspan></text>
         </svg>
+        <div id="light-rule" class="note light-rule"></div>
 
         <div class="divider"><span></span></div>
 
@@ -165,7 +160,7 @@
         </div>
         <div id="teacher-cm">— cm</div>
         <div class="distance-bar"><div id="teacher-marker"></div></div>
-        <div class="between small"><span>0</span><span>Near · 2 m</span><span>4 m+</span></div>
+        <div class="distance-scale"><span id="near-label">Near</span><span id="distance-max">100 cm+</span></div>
       </div>
     </section>
 

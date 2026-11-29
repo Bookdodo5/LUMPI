@@ -47,7 +47,6 @@
 #include <Arduino.h>
 #include <HTTPClient.h>        // listed here so PlatformIO finds the libraries lumpi_net.h uses
 #include <WiFiClientSecure.h>
-#include <Wire.h>
 #include <deque>
 
 #include "dashboard_event.h"        // builds the dashboard's JSON events
@@ -464,11 +463,10 @@ void setup() {
     monitor::item("LAN key", "%u characters (not shown)", unsigned(strlen(LUMPI_LAN_KEY)));
 
     monitor::section("PARTS (all optional)");
-    Wire.begin(gateway_pins::sda, gateway_pins::scl);
-    monitor::item("Light (BH1750)", "%s", hardware::light_begin() ? "answered at I2C 0x23" : "no answer: reports null");
+    float lux = 0;
+    monitor::item("Light (LDR)", "%s", hardware::light_read(lux) ? "reading" : "no reading: reports null");
     monitor::item("ACK button", "GPIO%d, pressed = LOW", gateway_pins::ack);
-    pinMode(gateway_pins::trig, OUTPUT);
-    pinMode(gateway_pins::echo, INPUT);
+    hardware::distance_begin();
     pinMode(gateway_pins::ack, INPUT_PULLUP);
 
     audio = static_cast<uint8_t*>(malloc(audio_capacity));

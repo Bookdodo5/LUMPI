@@ -1,7 +1,7 @@
 // THE NEST, real firmware: one per classroom. Upload environment: nest (nest_sh1106 for an SH1106 OLED).
 //
-// WIRING (config/settings.h, gateway_pins): BH1750 light SDA 21 / SCL 22 (I2C 0x23), OLED on the same
-// bus (0x3C), HC-SR04 TRIG 26 / ECHO 27 (through the 1k/2k divider), ACK button GPIO 32 to GND.
+// WIRING (config/settings.h, gateway_pins): LDR light 3.3 V -> LDR -> GPIO 35 -> 10k -> GND, OLED SDA 21 /
+// SCL 22 (0x3C), HC-SR04 TRIG 26 / ECHO 27 (through the 1k/2k divider), ACK button GPIO 32 to GND.
 // Every part is optional: a missing sensor reports null and never blocks the dolls.
 // UPLOAD: config/private.h needs LUMPI_WIFI_SSID, LUMPI_WIFI_PASSWORD, LUMPI_LAN_KEY (same on every
 // board), LUMPI_ADAPTER_URL = "https://lumpi.vercel.app" and LUMPI_CLOUD_CA (the site's root certificates).
@@ -27,10 +27,10 @@
 //             Lowest: it waits seconds for the internet, and nobody may wait for it.
 // They share dolls[] under one lock (dolls_lock), never held during network or flash work.
 #include <Arduino.h>
+#include <Wire.h>  // listed here so PlatformIO finds the library oled.h uses
 #include <HTTPClient.h>
 #include <LittleFS.h>
 #include <WiFiClientSecure.h>
-#include <Wire.h>
 #include <esp_task_wdt.h>
 
 #include "dashboard_event.h"
@@ -716,10 +716,14 @@ DarkState dark_state;
 void read_room() {
     float lux = NAN;
     if (!hardware::light_read(lux)) {
-        lux = NAN;  // no sensor: never dark, never blocks
+        lux = NAN;  // GPIO 35 at 3.3 V (10k missing): never dark. A missing LDR reads 0 V = dark, on purpose
     }
     room_lux = lux;
-    room_distance_cm = hardware::read_distance_cm();
+    // Near only when two readings in a row say so: one bad echo must not light the teacher screen.
+    static float last_cm = NAN;
+    const float cm = hardware::read_distance_cm();
+    room_distance_cm = (isnan(cm) || isnan(last_cm)) ? NAN : std::max(cm, last_cm);
+    last_cm = cm;
     const bool was_dark = room_is_dark;
     room_is_dark = dark_state.update(lux, room::dark_lux, room::bright_lux, room::dark_hold_ms, millis());
     if (room_is_dark != was_dark) {
@@ -808,22 +812,20 @@ void show_teacher_screen() {
     static bool blank = false;
     if (!(room_distance_cm < room::teacher_margin_cm)) {
         if (!blank) {
-            nest_parts::oled_show(nullptr, 0);  // cleared once, not every second: the I2C bus stays free
+            oled::blank();  // cleared once, not every second: the I2C bus stays free
             blank = true;
         }
         return;
     }
     blank = false;
-    String lines[5];
-    lines[0] = String("LUMPI nest  ") + (lumpi_net::connected() ? "online" : "NO WI-FI");
-    lines[1] = room_is_dark ? String("DARK: turn on light") : "Light " + String(room_lux, 0) + " lx";
+    const String light = room_is_dark ? String("DARK: turn on light") : "Light " + String(room_lux, 0) + " lx";
     lock_dolls();
-    lines[2] = doll_line(1, doll(1));
-    lines[3] = doll_line(2, doll(2));
+    const String doll1 = doll_line(1, doll(1));
+    const String doll2 = doll_line(2, doll(2));
     const bool someone_waits = doll(1).help.answer() == 1 || doll(2).help.answer() == 1;
     unlock_dolls();
-    lines[4] = someone_waits ? "Press ACK = coming" : "";
-    nest_parts::oled_show(lines, 5);
+    oled::card(lumpi_net::connected() ? "LUMPI nest" : "LUMPI nest: NO WI-FI", light.c_str(), doll1.c_str(),
+               doll2.c_str(), someone_waits ? "Press ACK = coming" : "");
 }
 
 // Every 10 s: the room, and each doll heard from in the last 60 s, as one outbox batch.
@@ -899,12 +901,13 @@ void show_settings() {
 
 void start_parts() {
     monitor::section("PARTS (all optional)");
-    Wire.begin(gateway_pins::sda, gateway_pins::scl);
-    monitor::item("Light (BH1750)", "%s", hardware::light_begin() ? "answered at 0x23" : "no answer: never blocks");
-    nest_parts::oled_begin();
-    monitor::item("Teacher screen", "%s", nest_parts::oled_ok ? "answered at 0x3C" : "no answer");
-    pinMode(gateway_pins::trig, OUTPUT);
-    pinMode(gateway_pins::echo, INPUT);
+    float lux = 0;
+    int raw = 0;
+    const bool lit = hardware::light_read(lux, &raw);
+    monitor::item("Light (LDR)", lit ? "GPIO %d, %.0f lux (ADC %d)" : "GPIO %d: NO READING (ADC %d at 3.3 V: 10k missing)",
+                  gateway_pins::ldr, lit ? lux : float(raw), raw);
+    monitor::item("Teacher screen", "%s", oled::begin(gateway_pins::sda, gateway_pins::scl) ? "answered at 0x3C" : "no answer");
+    hardware::distance_begin();
     snprintf(gateway_id, sizeof(gateway_id), "lumpi_%012llx", ESP.getEfuseMac());
     monitor::item("Nest ID", "%s", gateway_id);
 }

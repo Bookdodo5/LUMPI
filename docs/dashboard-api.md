@@ -35,9 +35,10 @@ The cloud refuses (`400`) only an event whose six fields are missing or of the w
 
 ```json
 {"event_id":"lumpi_1a2b3c4d/42","node_id":0,"event_type":"room","recorded_at":1794794400,
- "activity":null,"data":{"lux":230.5,"distance_cm":160.0}}
+ "activity":null,"data":{"lux":15.0,"distance_cm":35.0}}
 ```
-`lux` = light at the nest. `distance_cm` = teacher distance from the nest.
+`lux` = light at the nest. `distance_cm` = teacher distance from the nest; `null` means no echo
+came back (nobody in range), and the dashboard shows "Teacher near nest: No · nobody in range".
 The scores view sends one reading a minute for the past-class charts.
 
 ### start and status (doll, via the nest)

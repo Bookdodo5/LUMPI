@@ -86,7 +86,7 @@ Nothing here has run on a board yet.
 1. Doll link error: the 3 interrupt functions are `static`, not `inline`.
 2. Cloud: 10 s / 14 s limits, part-of-page grading, `S`/`W`/`P` reply, `first_word` in score events;
    dashboard class view places words by page position.
-3. E8 is the nest's BH1750 driver; the doll keeps the MFRC522 library (prompts say so).
+3. E8 was the nest's BH1750 driver; since 2026-11-29 it is our own OLED driver (see section 4b).
 4. Doll stacks: `net` 16 kB, `control` 8 kB (mistake counts static), `feedback` 6 kB.
 5. Wi-Fi down when RECORD is pressed: the reading now ends with "let us try again" at once.
 6. RECORD is ignored while the doll is still giving feedback (no overwritten reply, and the mic does
@@ -95,9 +95,35 @@ Nothing here has run on a board yet.
 8. Nest connects to the real cloud, with the cloud's root certificates set (E5).
 9. Retired laptop comments removed; dark limit 10/15 lx everywhere in the prompts.
 
-Known, by design: the dashboard's light meter says "Too dark" below 80 lx (reading comfort);
-the dolls are only blocked below 10 lx (lights off). A repeated word or phrase is matched
+Known, by design: the dashboard's light gauge and the nest share the same 5 / 8 lx limits
+(`config/settings.h` `room::`); the gauge shows what the nest does, not reading comfort.
+A repeated word or phrase is matched
 at one of its places (tested in `tests/test_cloud.py`).
+
+## 4b. Changed on 2026-11-29: BH1750 out, LDR in, E8 = own OLED driver
+
+The BH1750 module died on the bench: with the ESP32 held in reset its SCL pin sat at 2.5 V, then 1.77 V,
+then 1.62 V (should be 3.3 V), so the chip leaks SCL to ground and the leak grew while powered. It read
+16.7 lx and passed the dark test at first, then failed with `Wire` error 263 (timeout) every read.
+Old driver and test: `.old/2026-11-29-bh1750/`.
+
+1. Light = LDR: 3.3 V -> LDR -> GPIO 35 -> 10k -> GND (`gateway_pins::ldr`). `hardware::light_read()`
+   turns the ADC count into rough lux (`ldr_r10_ohm` 150k, fitted to our LDR: ADC 345 = 108k = ~16 lx,
+   the BH1750's reading in the same room). Covered (0 V) = 0 lx = dark; 3.3 V (10k missing) = no reading.
+2. E8 = our own OLED driver, `src/drivers/oled.h`, used by the nest AND the doll. Raw I2C to an SSD1306
+   or SH1106 (`-DUSE_SH1106`: column offset 2, DC-DC 0xAD 0x8B instead of charge pump 0x8D 0x14), control
+   bytes 0x00 / 0x40, page addressing, a 1024-byte buffer sent page by page, 400 kHz, our own 5x7 ASCII font
+   and 6x8 IPA glyphs with a UTF-8 decoder. Firmware calls only `oled::begin`, `card`, `word_card`, `blank`.
+   Fits the course text exactly ("peripheral at bus level, I2C"). No Adafruit library left in firmware or
+   bench (only the optional BME280 bench). Old screen tests: `.old/2026-11-29-adafruit-screens/`.
+   Reviewed by an independent agent: APPROVE; its 3 small fixes applied (IPA hooks, SH1106 power-up wait,
+   round top corners).
+3. HC-SR04 and LDR stay plain minimal code (`pulseIn`, `analogRead`) in `src/drivers/real_io.cpp`.
+   The nest counts someone as near only after two readings in a row (one bad echo must not light the screen).
+4. Bench: `s2b_light` = LDR test; `s1f_screen`, `s2d_screen`, `s3_doll_check`, `s4_nest_check` (and their
+   `_sh1106` versions) use the own OLED driver. The nest's I2C bus holds only the OLED.
+5. The `ssl_client ... (-76)` log after every cloud send is gone: `lumpi_net::request()` and the clip
+   download close the TLS connection (`secure.stop()`) before `http.end()`.
 
 ## 5. Bloat (cleaned 2026-11-28)
 

@@ -8,7 +8,7 @@
 //   3. Command table (1-8) drives OLED (with IPA), arm/tongue (<= 3 s), phrase + word clips.
 //   4. 5 misses in a row -> "Call your teacher? Hold STOP"; 2 s STOP hold calls /v1/help.
 //   5. Short STOP toggles M_QUIET (noise report every 1 s -> nest may answer command 5).
-//   6. Dark room (nest BH1750) -> M_DARK (blocks everything, cancels any active recording).
+//   6. Dark room (nest light sensor) -> M_DARK (blocks everything, cancels any active recording).
 //
 // FREERTOS TASKS (E1):
 //   capture_task   core 1, prio 3 (highest): late I2S reads lose microphone audio
@@ -107,7 +107,7 @@ void act_command(const FbJob& job) {
                 continue;
             }
             acted += 1;
-            doll_parts::oled_show_word(w.word, w.ipa, w.heard);
+            oled::word_card(w.word, w.ipa, w.heard);
             doll_parts::run_gesture(retry_word);
             doll_parts::play_wav_file(actions[retry_word].wav);
             if (w.has_clip) {
@@ -124,7 +124,7 @@ void act_command(const FbJob& job) {
             doll_parts::wait_ms(1200);
         }
     } else if (job.command >= 1 && job.command <= 8) {
-        doll_parts::oled_show("LUMPI", actions[job.command].l1, actions[job.command].l2);
+        oled::card("LUMPI", actions[job.command].l1, actions[job.command].l2);
         doll_parts::run_gesture(job.command);
         doll_parts::play_wav_file(actions[job.command].wav);
     }
@@ -387,7 +387,7 @@ void feedback_task(void*) {
         FbJob j = {};
         if (xQueueReceive(fb_queue, &j, pdMS_TO_TICKS(50)) == pdTRUE) {
             if (j.command == 0) {
-                doll_parts::oled_show(j.l1, j.l2, j.l3);
+                oled::card(j.l1, j.l2, j.l3);
             } else {
                 act_command(j);
                 feedback_pending -= 1;
@@ -637,12 +637,12 @@ void setup() {
     }
 
     doll_parts::sensors_init();
-    doll_parts::oled_init();
+    oled::begin(doll_pins::oled_sda, doll_pins::oled_scl);
     doll_parts::audio_init();
 
     Serial.printf("[boot] doll %d | pool %dx8kB | mic=%d spk=%d fs=%d rfid=%d oled=%d | key=%u chars\n",
                   LUMPI_NODE_ID, pool_blocks, doll_parts::mic_ok, doll_parts::speaker_ok, doll_parts::fs_ok,
-                  doll_parts::rfid_ok, doll_parts::oled_ok, static_cast<unsigned>(strlen(LUMPI_LAN_KEY)));
+                  doll_parts::rfid_ok, oled::ok, static_cast<unsigned>(strlen(LUMPI_LAN_KEY)));
     doll_parts::csv_boot();
     lumpi_net::begin();
 

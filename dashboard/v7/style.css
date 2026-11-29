@@ -17,7 +17,7 @@
   --jp-font-body: "Noto Sans JP", "Noto Sans Thai", system-ui, sans-serif;
   --jp-radius: 6px;
   --jp-border: 1px solid var(--jp-line);
-  --jp-chart-1: #D6342C;
+  --jp-chart-1: #2B6CB0;
   --jp-chart-2: #231A12;
   --lm-wood: #D9A15B;
   --lm-purple: #7B2FBE;
@@ -132,7 +132,7 @@ h1.session-title {
   color: var(--jp-grey);
 }
 
-/* Header right side: Today / Past buttons and the connection dots. */
+/* Header right side: Today / Past buttons and the connection dot. */
 .header-right {
   display: flex;
   align-items: center;
@@ -164,10 +164,6 @@ h1.session-title {
   height: 8px;
   border-radius: 50%;
   border: 2px solid var(--jp-grey-soft);
-}
-
-.dot.cloud {
-  border-style: dashed;
 }
 
 .toggle {
@@ -870,14 +866,14 @@ main.session #sound-rows {
   letter-spacing: .06em;
 }
 
-/* Near zone (green) is the first half: 0 to 200 cm of a 0 to 400 cm bar. */
+/* Near zone (green) ends at --near, set by app.js from TEACHER_NEAR_CM / DISTANCE_MAX_CM. */
 .distance-bar {
   position: relative;
   height: 14px;
   border-radius: var(--jp-radius);
   background: linear-gradient(to right,
-    color-mix(in srgb, var(--jp-ok) 25%, var(--jp-white)) 50%,
-    color-mix(in srgb, var(--jp-red) 18%, var(--jp-white)) 50%);
+    color-mix(in srgb, var(--jp-ok) 25%, var(--jp-white)) var(--near, 40%),
+    color-mix(in srgb, var(--jp-red) 18%, var(--jp-white)) var(--near, 40%));
 }
 
 #teacher-marker {
@@ -1099,4 +1095,27 @@ main.session #sound-rows {
 [data-view="today"] .past-only,
 [data-view="past"] .today-only {
   display: none;
+}
+
+.light-rule {
+  text-align: center;
+  margin-top: 4px;
+}
+
+/* Labels under the distance bar: the first sits under the green near zone, the last at the far end. */
+.distance-scale {
+  display: flex;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--jp-grey);
+}
+
+.distance-scale span:first-child {
+  width: var(--near, 40%);
+  white-space: nowrap;
+}
+
+.distance-scale span:last-child {
+  flex: 1;
+  text-align: right;
 }

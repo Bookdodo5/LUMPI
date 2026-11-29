@@ -3,7 +3,7 @@
 // Hardware & HTTP plumbing: doll_parts.h. Pure rules: src/common/doll_logic.h.
 //
 // THE STORY, IN ORDER:
-//   1. Book on mat + RFID tag -> M_READY; knob turns pages 1..999 (30 s off -> M_IDLE, clears counts).
+//   1. Book on mat + RFID tag -> M_READY; knob turns pages 1..<book pages> (whole turn) (30 s off -> M_IDLE, clears counts).
 //   2. Hold RECORD -> M_RECORDING (streams 8192 B chunks, max 10 s); release -> M_CHECKING -> grade.
 //   3. Command table (1-8) drives OLED (with IPA), arm/tongue (<= 3 s), phrase + word clips.
 //   4. 5 misses in a row -> "Call your teacher? Hold STOP"; 2 s STOP hold calls /v1/help.
@@ -22,6 +22,7 @@
 #include "doll_logic.h"
 #include "doll_parts.h"
 #include "messages.h"
+#include "quiet_study_logic.h"  // the nest's noise limit, shown in quiet mode
 #include "session.h"
 #include "settings.h"
 
@@ -34,7 +35,7 @@ enum NetKind : uint8_t { NET_START, NET_PRESENCE, NET_BOOK, NET_NOISE, NET_HELP,
 enum NetEvt : uint8_t { EVT_DARK_ON, EVT_DARK_OFF, EVT_BOOK, EVT_GRADE, EVT_CANCEL, EVT_SHH, EVT_COMING };
 
 struct NetJob { NetKind kind; uint32_t arg; float db; };
-struct FbJob { uint32_t command; bool log_csv; char l1[24], l2[24], l3[24]; };
+struct FbJob { uint32_t command; bool log_csv; char l1[24], l2[24], l3[24], l4[24]; };
 
 constexpr size_t chunk_bytes = Session::max_chunk_bytes;  // 8192 B = 256 ms
 constexpr int pool_blocks = 10;  // 80 kB = 2.5 s of slack while Wi-Fi stalls
@@ -44,11 +45,13 @@ QueueHandle_t free_slots, audio_queue, net_queue, evt_queue, fb_queue, clip_queu
 volatile Mode mode = M_IDLE;
 volatile bool capture_active = false, rec_cancel = false, rec_pool_hit = false, help_polling = false;
 volatile uint32_t last_held_ms = 0, last_release_ms = 0;
+std::atomic<int> quiet_db{-1};  // quiet mode: last noise level sent to the nest (dB), -1 = none yet
 // Command jobs queued or being acted. RECORD waits for 0: the mic would record the doll's own voice,
 // and a new reading would overwrite latest_reply while the feedback task still reads it.
 std::atomic<int> feedback_pending{0};
 
-char cur_uid[21] = "04A1B2C3", cur_title[24] = "";
+char cur_uid[21] = "", cur_title[24] = "";  // "" = no tag read yet: no reading can start
+volatile int cur_pages = 20;  // the book's last page (from the cloud); 20 until it answers
 uint32_t cur_attempt = 0, cur_passage = 1, cur_fsr = 0;
 bool book_on = false, want_quiet = false;
 doll_logic::AttemptReply latest_reply;
@@ -61,11 +64,12 @@ void send_net(NetKind k, uint32_t arg = 0, float db = 0) {
 
 void post_evt(NetEvt e) { xQueueSend(evt_queue, &e, 0); }
 
-void show_screen(const char* l1, const char* l2 = "", const char* l3 = "") {
+void show_screen(const char* l1, const char* l2 = "", const char* l3 = "", const char* l4 = "") {
     FbJob j = {};
     doll_logic::store(j.l1, sizeof(j.l1), l1);
     doll_logic::store(j.l2, sizeof(j.l2), l2);
     doll_logic::store(j.l3, sizeof(j.l3), l3);
+    doll_logic::store(j.l4, sizeof(j.l4), l4);
     xQueueSend(fb_queue, &j, 0);
 }
 
@@ -124,6 +128,7 @@ void act_command(const FbJob& job) {
             doll_parts::wait_ms(1200);
         }
     } else if (job.command >= 1 && job.command <= 8) {
+        Serial.printf("[cmd] %lu: %s %s\n", (unsigned long)job.command, actions[job.command].l1, actions[job.command].l2);
         oled::card("LUMPI", actions[job.command].l1, actions[job.command].l2);
         doll_parts::run_gesture(job.command);
         doll_parts::play_wav_file(actions[job.command].wav);
@@ -187,6 +192,7 @@ void capture_task(void*) {
             if (i == 4 && mode == M_QUIET) {
                 const uint32_t p = doll_logic::quietest_of_four(peaks);
                 send_net(NET_NOISE, p, doll_logic::peak_to_db(p));
+                quiet_db = lroundf(doll_logic::peak_to_db(p));  // the control task redraws the screen
             }
             continue;
         }
@@ -325,13 +331,23 @@ void net_task(void*) {
     // No Wi-Fi or no Internet yet: keep asking every 2 s.
     auto do_book = [&]() {
         const String uid = cur_uid;
+        if (uid.isEmpty()) {
+            book_again_ms = 0;  // nothing to look up until a tag is read
+            return;
+        }
         String ans;
         const int code = doll_parts::tell_nest("GET", route::book, "&uid=" + uid + "&passage=" + String(cur_passage), ans,
                                                nullptr, 0, 3000);
         const bool again = code < 0 || ans == "offline" || (ans == "pending" && ++book_tries < 5);
         book_again_ms = again ? millis() + 2000 : 0;
         if (code == 200 && ans.startsWith("ok,") && uid == cur_uid) {  // still the same book on the mat
-            doll_logic::store(cur_title, sizeof(cur_title), ans.substring(3).c_str());
+            const String rest = ans.substring(3);  // "<title>,<pages>"
+            const int comma = rest.lastIndexOf(',');
+            const int pages = comma > 0 ? rest.substring(comma + 1).toInt() : 0;
+            doll_logic::store(cur_title, sizeof(cur_title), (pages > 0 ? rest.substring(0, comma) : rest).c_str());
+            if (pages > 0) {
+                cur_pages = min(pages, int(Session::max_passage));
+            }
             post_evt(EVT_BOOK);
         }
     };
@@ -354,7 +370,10 @@ void net_task(void*) {
                 do_book();
             } else if (job.kind == NET_NOISE) {
                 const String q = "&db=" + String(job.db, 1) + "&peak=" + String(job.arg);
-                if (doll_parts::tell_nest("POST", route::noise, q, ans, nullptr, 0, 2000) == 200) {
+                const int code = doll_parts::tell_nest("POST", route::noise, q, ans, nullptr, 0, 2000);
+                Serial.printf("[quiet] %.1f dB (peak %lu) -> nest %d %s\n", job.db, (unsigned long)job.arg, code,
+                              ans.c_str());
+                if (code == 200) {
                     if (ans == "dark") {
                         post_evt(EVT_DARK_ON);
                     } else if (ans == "command,5") {
@@ -387,7 +406,7 @@ void feedback_task(void*) {
         FbJob j = {};
         if (xQueueReceive(fb_queue, &j, pdMS_TO_TICKS(50)) == pdTRUE) {
             if (j.command == 0) {
-                oled::card(j.l1, j.l2, j.l3);
+                oled::card(j.l1, j.l2, j.l3, j.l4);
             } else {
                 act_command(j);
                 feedback_pending -= 1;
@@ -402,7 +421,7 @@ void control_task(void*) {
     esp_task_wdt_add(nullptr);
     static doll_logic::MistakeCounts mistakes;  // 4 kB: kept off the task's stack
     doll_logic::PageKnob knob;
-    knob.reset(doll_parts::read_adc(doll_pins::page_knob));
+    knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages);
     doll_parts::Debouncer rec_btn, stop_btn;
 
     bool proposal = false, stop_held = false, stop_fired = false;
@@ -416,11 +435,24 @@ void control_task(void*) {
         } else if (proposal) {
             show_screen("Call your teacher?", "Hold STOP (2 s)", "or press RECORD");
         } else if (mode == M_QUIET) {
-            show_screen("Quiet mode", "Listening for noise", "STOP = leave");
+            // Same scale as the nest: dB = 20 log10(mic peak). The nest warns at peak 8000 = 78 dB.
+            static const int max_db = lroundf(doll_logic::peak_to_db(lumpi::NoiseState::default_threshold));
+            char now_line[24], max_line[24];
+            if (quiet_db < 0) {
+                snprintf(now_line, sizeof(now_line), "Noise:  -- dB");
+            } else {
+                snprintf(now_line, sizeof(now_line), "Noise:  %d dB", quiet_db.load());
+            }
+            snprintf(max_line, sizeof(max_line), "Max:    %d dB", max_db);
+            show_screen("Quiet mode", now_line, max_line, "STOP = leave");
         } else if (mode == M_READY) {
             char page[16];
             snprintf(page, sizeof(page), "Page %d", knob.page);
-            show_screen(cur_title[0] ? cur_title : cur_uid, page, "Hold RECORD to read");
+            if (!cur_uid[0]) {
+                show_screen("Book on the mat", "Show its tag", "to the reader");
+            } else {
+                show_screen(cur_title[0] ? cur_title : cur_uid, page, "Hold RECORD to read");
+            }
         } else if (mode == M_IDLE) {
             show_screen("LUMPI", "Put a book on", "the mat");
         }
@@ -457,7 +489,7 @@ void control_task(void*) {
                     proposal = false;
                     mistakes.reset_reached();  // reading on restarts the 5-miss count
                 }
-                if (mode == M_READY && feedback_pending == 0) {
+                if (mode == M_READY && feedback_pending == 0 && cur_uid[0]) {  // no tag read = no reading
                     cur_attempt += 1;
                     cur_passage = knob.page;
                     cur_fsr = doll_parts::read_adc(doll_pins::fsr);
@@ -481,6 +513,9 @@ void control_task(void*) {
                 if (!stop_fired && now - stop_ms < doll_tuning::stop_hold_ms &&
                     (mode == M_IDLE || mode == M_READY || mode == M_QUIET)) {
                     want_quiet = !want_quiet;
+                    quiet_db = -1;  // new quiet session: no reading yet
+                    Serial.printf("[stop] short press (%lu ms) -> quiet mode %s\n", (unsigned long)(now - stop_ms),
+                                  want_quiet ? "ON" : "OFF");
                     mode = idle_mode();
                     send_net(NET_PRESENCE);
                     draw_mode();
@@ -568,6 +603,23 @@ void control_task(void*) {
             }
         }
 
+        // Dark: repeat the "too dark" warning every dark_repeat_ms until the nest sees light again.
+        static uint32_t dark_quiet_since = 0;  // when the last warning finished, 0 = not dark or still speaking
+        if (mode != M_DARK || feedback_pending != 0) {
+            dark_quiet_since = 0;
+        } else if (dark_quiet_since == 0) {
+            dark_quiet_since = now;
+        } else if (now - dark_quiet_since >= doll_tuning::dark_repeat_ms) {
+            run_cmd(too_dark);
+        }
+
+        // Quiet mode: redraw when a new noise level arrives (once a second), not over a warning.
+        static int shown_db = -1;
+        if (mode == M_QUIET && !proposal && feedback_pending == 0 && quiet_db != shown_db) {
+            shown_db = quiet_db;
+            draw_mode();
+        }
+
         // 4. FSR mat (30 s lift-off grace), page knob, and RFID tag.
         if (now - sens_ms >= 50) {
             sens_ms = now;
@@ -598,7 +650,7 @@ void control_task(void*) {
                 }
             }
             if (mode == M_READY &&
-                knob.step(doll_parts::read_adc(doll_pins::page_knob), doll_tuning::knob_step, Session::max_passage)) {
+                knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages)) {
                 cur_passage = knob.page;
                 draw_mode();
             }
@@ -609,8 +661,9 @@ void control_task(void*) {
             if (doll_parts::read_rfid(seen, sizeof(seen)) && strcmp(seen, cur_uid) != 0) {
                 doll_logic::store(cur_uid, sizeof(cur_uid), seen);
                 cur_title[0] = '\0';
-                knob.reset(doll_parts::read_adc(doll_pins::page_knob));
-                cur_passage = 1;
+                cur_pages = 20;  // until the cloud says how many pages this book has
+                knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages);
+                cur_passage = knob.page;
                 send_net(NET_BOOK);
                 if (mode == M_READY) {
                     draw_mode();

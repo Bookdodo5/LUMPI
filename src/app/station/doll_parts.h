@@ -92,6 +92,9 @@ inline void run_gesture(uint32_t cmd) {
     const Move praise[] = {{arm_up_us, 0, 700}, {arm_centre_us, 0, 300}};
     const Move attend[] = {{arm_up_us, tongue_a_us, 350}, {0, tongue_b_us, 350}, {arm_centre_us, tongue_centre_us, 300}};
     const Move shush[]  = {{arm_wave_a_us, tongue_a_us, 350}, {arm_wave_b_us, tongue_b_us, 350}, {arm_centre_us, tongue_centre_us, 300}};
+    // Too dark: the arm sinks slowly (sleepy) while the tongue pokes out twice, then back to centre.
+    const Move sleepy[] = {{1450, tongue_a_us, 500}, {1400, tongue_centre_us, 500}, {arm_droop_us, tongue_a_us, 700},
+                           {0, tongue_centre_us, 400}, {arm_centre_us, 0, 400}};
     const Move wave[]   = {{arm_wave_a_us, 0, 350}, {arm_wave_b_us, 0, 350}, {arm_wave_a_us, 0, 350}, {arm_centre_us, 0, 300}};
 
     const Move* seq = nullptr;
@@ -100,9 +103,13 @@ inline void run_gesture(uint32_t cmd) {
     else if (cmd == lumpi::retry_word)     { seq = attend; n = 3; }
     else if (cmd == lumpi::too_noisy)      { seq = shush;  n = 3; }
     else if (cmd == lumpi::teacher_coming) { seq = wave;   n = 4; }
+    else if (cmd == lumpi::too_dark)       { seq = sleepy; n = 5; }
     for (size_t i = 0; i < n; ++i) {
         if (seq[i].arm) {
             servo_pulse(0, seq[i].arm);
+        }
+        if (seq[i].arm && seq[i].tongue) {
+            wait_ms(80);  // ponytail: start the servos one at a time: two start-up surges at once brown out USB power
         }
         if (seq[i].tongue) {
             servo_pulse(1, seq[i].tongue);
@@ -261,7 +268,7 @@ inline uint32_t mic_peak_250ms() {
         size_t got = 0;
         i2s_read(I2S_NUM_0, raw, sizeof(raw), &got, pdMS_TO_TICKS(50));
         for (size_t i = 0; i < got / 4; ++i) {
-            const int32_t s = raw[i] >> 8;
+            const int32_t s = raw[i] >> doll_tuning::mic_shift;  // same 16-bit scale as the recording: max 32767 = 90 dB
             peak = max<uint32_t>(peak, s < 0 ? -s : s);
         }
     }
@@ -276,7 +283,9 @@ inline void speaker_write_mono(const int16_t* mono, size_t samples) {
     for (size_t off = 0; off < samples; off += 256) {
         const size_t n = min<size_t>(256, samples - off);
         for (size_t i = 0; i < n; ++i) {
-            stereo[i * 2] = stereo[i * 2 + 1] = mono[off + i];
+            // ponytail: plain gain with clipping, no compressor. Lower speaker_gain if it crackles.
+            const int32_t v = constrain(int32_t(mono[off + i]) * doll_tuning::speaker_gain, -32768, 32767);
+            stereo[i * 2] = stereo[i * 2 + 1] = int16_t(v);
         }
         size_t sent = 0;
         i2s_write(I2S_NUM_1, stereo, n * 4, &sent, pdMS_TO_TICKS(200));
@@ -289,21 +298,42 @@ inline void play_wav_file(const char* path) {
     }
     File f = LittleFS.open(path, "r");
     if (!f) {
+        Serial.printf("[sound] %s missing: run Upload Filesystem Image on this doll env\n", path);
         return;
     }
     f.seek(12);
     char id[4] = {};
-    uint32_t left = 0;
+    uint32_t left = 0, rate = lumpi::sample_rate_hz;
     while (f.read(reinterpret_cast<uint8_t*>(id), 4) == 4 && f.read(reinterpret_cast<uint8_t*>(&left), 4) == 4) {
         if (memcmp(id, "data", 4) == 0) {
             break;
         }
-        f.seek(f.position() + left + (left & 1));
+        const uint32_t next = f.position() + left + (left & 1);
+        if (memcmp(id, "fmt ", 4) == 0) {
+            f.seek(f.position() + 4);  // skip format + channels: the sample rate comes next
+            f.read(reinterpret_cast<uint8_t*>(&rate), 4);
+        }
+        f.seek(next);
         left = 0;
     }
+    if (rate != lumpi::sample_rate_hz) {
+        i2s_set_sample_rates(I2S_NUM_1, rate);  // the phrase files are 22050 Hz; clips from the cloud 16000 Hz
+    }
+    const uint32_t t0 = millis(), total = left, data_start = f.position();
     int16_t buf[256];
     while (left > 0) {
-        const size_t got = f.read(reinterpret_cast<uint8_t*>(buf), min<uint32_t>(sizeof(buf), left));
+        const size_t want = min<uint32_t>(sizeof(buf), left);
+        const uint32_t at = data_start + (total - left);  // our own count: a dead handle reports -1
+        size_t got = f.read(reinterpret_cast<uint8_t*>(buf), want);
+        for (int retry = 0; got < 2 && retry < 5; ++retry) {  // a flash read can fail once: reopen and go on
+            Serial.printf("[sound] read failed at byte %lu, retry %d\n", (unsigned long)at, retry + 1);
+            f.close();
+            delay(5);
+            f = LittleFS.open(path, "r");
+            if (f && f.seek(at)) {
+                got = f.read(reinterpret_cast<uint8_t*>(buf), want);
+            }
+        }
         if (got < 2) {
             break;
         }
@@ -312,7 +342,12 @@ inline void play_wav_file(const char* path) {
         esp_task_wdt_reset();
     }
     f.close();
+    Serial.printf("[sound] %s: %lu of %lu bytes at %lu Hz in %lu ms\n", path, (unsigned long)(total - left),
+                  (unsigned long)total, (unsigned long)rate, (unsigned long)(millis() - t0));
     i2s_zero_dma_buffer(I2S_NUM_1);
+    if (rate != lumpi::sample_rate_hz) {
+        i2s_set_sample_rates(I2S_NUM_1, lumpi::sample_rate_hz);
+    }
 }
 
 // ---- 5. OLED: our own driver in src/drivers/oled.h (E8), IPA symbols included ----------

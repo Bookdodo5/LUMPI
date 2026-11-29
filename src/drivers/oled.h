@@ -24,8 +24,15 @@ namespace oled {
 
 constexpr uint8_t address = 0x3C;
 constexpr int width = 128, height = 64;
-#ifdef USE_SH1106
-constexpr uint8_t column_offset = 2;  // SH1106: glass starts at RAM column 2
+#ifdef OLED_VIEW_WIDTH
+constexpr int view_width = OLED_VIEW_WIDTH;  // columns this glass really shows; drawings fit inside it
+#else
+constexpr int view_width = width;
+#endif
+#if defined(OLED_COLUMN_OFFSET)
+constexpr uint8_t column_offset = OLED_COLUMN_OFFSET;  // set per board in platformio.ini (clones differ)
+#elif defined(USE_SH1106)
+constexpr uint8_t column_offset = 2;  // SH1106: glass starts at RAM column 2. Left edge cut? try 3
 #else
 constexpr uint8_t column_offset = 0;
 #endif
@@ -214,7 +221,7 @@ inline bool glyph_dot(uint16_t code, int col, int row) {
 
 // Text at (x, y); every character is 6 x 8 pixels times scale. Cut off at the right edge.
 inline void text(int x, int y, const char* utf8, bool on = true, int scale = 1) {
-    for (const char* p = utf8; p && *p && x + 6 * scale <= width;) {
+    for (const char* p = utf8; p && *p && x + 6 * scale <= view_width;) {
         const uint16_t code = next_utf8(p);
         if (code == 0) {
             continue;
@@ -240,10 +247,10 @@ inline int text_width(const char* utf8, int scale = 1) {
 
 // A 1-pixel border with its 4 corner pixels left out, so the corners look rounded.
 inline void border() {
-    fill(1, 0, width - 2, 1, true);
-    fill(1, height - 1, width - 2, 1, true);
+    fill(1, 0, view_width - 2, 1, true);
+    fill(1, height - 1, view_width - 2, 1, true);
     fill(0, 1, 1, height - 2, true);
-    fill(width - 1, 1, 1, height - 2, true);
+    fill(view_width - 1, 1, 1, height - 2, true);
 }
 
 // ---- The screens the firmware uses ----------------------------------------------------------
@@ -257,10 +264,10 @@ inline void card(const char* title, const char* l1 = "", const char* l2 = "", co
                  const char* l4 = "") {
     memset(buf, 0, sizeof(buf));
     border();
-    fill(1, 0, width - 2, 1, true);  // title bar, top row without the corner pixels: corners stay round
-    fill(0, 1, width, 10, true);
+    fill(1, 0, view_width - 2, 1, true);  // title bar, top row without the corner pixels: corners stay round
+    fill(0, 1, view_width, 10, true);
     const int tw = text_width(title);
-    text(tw < width ? (width - tw) / 2 : 2, 2, title, false);
+    text(tw < view_width ? (view_width - tw) / 2 : 2, 2, title, false);
     const char* lines[] = {l1, l2, l3, l4};
     for (int i = 0; i < 4; ++i) {
         text(5, 15 + i * 12, lines[i]);
@@ -278,8 +285,8 @@ inline void word_card(const char* word, const char* ipa, const char* heard) {
     border();
     const int scale = text_width(word) <= 6 * 10 ? 2 : 1;
     const int ww = text_width(word, scale);
-    text(ww < width ? (width - ww) / 2 : 4, scale == 2 ? 4 : 8, word, true, scale);
-    fill(6, 24, width - 12, 1, true);  // divider
+    text(ww < view_width ? (view_width - ww) / 2 : 4, scale == 2 ? 4 : 8, word, true, scale);
+    fill(6, 24, view_width - 12, 1, true);  // divider
     text(5, 31, "IPA");
     text(32, 31, ipa);
     text(5, 47, "You");

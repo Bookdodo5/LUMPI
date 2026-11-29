@@ -272,14 +272,14 @@ Pass: every binary prints `PASS` / `0 failure(s)`.
 | 9.5 | Hold-to-record (D5, D1) | Hold RECORD 0.3 s, then 2 s, 6 s, 12 s | 0.3 s cancels; 2 s / 6 s stream 8192 B chunks with timer on OLED; 12 s cuts cleanly at 10 s (`320000` bytes); `CSV,reading,...` printed |
 | 9.6 | Feedback + IPA + safety (D6, D7, D11) | Trigger grades 1, 2 (with wrong words), 3, 4 | Each command shows OLED text (IPA glyphs, never `?`), moves arm/tongue and stops pulses within 3 s; flipping servo 5 V toggle switch makes servos limp at once |
 | 9.7 | Mistakes + teacher call (D8, D9) | Miss the same word/sound 5 times; hold STOP 2 s while proposal shows; press ACK on nest | `CSV,count` counts 1..5 (absent words unchanged); at 5 OLED shows `Call your teacher? Hold STOP`; 2 s hold sends `/v1/help` -> command 7 -> ACK -> command 8 + wave |
-| 9.8 | Quiet mode (D10) | Short STOP press (< 2 s); stay quiet, then talk loudly 1 s; repeat within 30 s | OLED shows `Quiet mode`; quiet = nothing; 1 s loud = command 5 (`Shh` + gesture); second loud within 30 s = nothing |
-| 9.9 | Dark room (D11b) | Cover the nest's LDR (< 5 lx for 3 s), also mid-recording; uncover (>= 8 lx for 3 s); unplug the 10k resistor | Within ~4 s OLED shows `Too dark: please turn on the light`, `CSV,dark,1,1`, inputs blocked, mid-recording cancelled; uncover restores within ~6 s; unplugged sensor never blocks |
+| 9.8 | Quiet mode (D10) | Book on the mat; short STOP press (< 2 s); stay quiet, then talk loudly 1 s; repeat within 30 s | OLED shows `Quiet mode`, `Noise: xx dB` updating every second and `Max: 70 dB`; `[quiet] ... -> nest 200 ok` every second; quiet (about 56-59 dB) = nothing; loud (>= 70 dB) = `[cmd] 5: Shh`, full sound + gesture, and the doll stays in quiet mode; second loud within 30 s = nothing; no `brownout` boot |
+| 9.9 | Dark room (D11b) | Cover the nest's LDR (< 5 lx for 3 s), also mid-recording; keep it covered 30 s; uncover (>= 8 lx for 3 s); unplug the 10k resistor | Within ~4 s OLED shows `Too dark: please turn on the light`, `CSV,dark,1,1`, sleepy gesture (arm sinks slowly, tongue pokes twice), whole phrase plays (`[sound] ... 85172 of 85172 bytes`), inputs blocked, mid-recording cancelled; the warning repeats 10 s after each one ends; uncover restores the previous mode (quiet stays quiet) within ~6 s, `CSV,dark,1,0`; unplugged sensor never blocks |
 | 9.10 | Recovery + 2 dolls (D12, D13) | Pull nest power mid-reading; kill Wi-Fi 2 min; power-cycle doll; read on `doll` and `doll_2` together | Recovers without hands; both dolls get independent grades and appear separately on dashboard |
 
 Spoken phrases: `data_doll/phrases/*.wav` (already made; remake with `tools/make_phrases.py`).
 Put them on each doll once: select env `doll` (or `doll_2`), then **Platform > Upload Filesystem Image**.
 The doll envs pack `data_doll/`, not `data/`, so the books never fill the doll's flash.
-Pass: the boot line shows `fs=1`, and every command in 9.6 speaks.
+Pass: the image build log has no `File system is full` / `error adding file` (PlatformIO still says SUCCESS then!), the boot line shows `fs=1`, and every command in 9.6 speaks in full (`[sound] <file>: N of N bytes`).
 
 ---
 

@@ -283,6 +283,14 @@ void check_microphone() {
 // ---------------------------------------------------------------------------
 // MAX98357A amplifier + speaker (I2S port 1, transmit)
 // ---------------------------------------------------------------------------
+// Floating I2S pins make the MAX98357A hiss: hold them LOW whenever the speaker driver is off.
+void speaker_pins_low() {
+    for (int pin : {doll_pins::speaker_bclk, doll_pins::speaker_lrc, doll_pins::speaker_din}) {
+        pinMode(pin, OUTPUT);
+        digitalWrite(pin, LOW);
+    }
+}
+
 void check_speaker() {
     Serial.println("\n== Speaker (BCLK 16, LRC 17, DIN 5) ==");
     i2s_config_t config{};
@@ -308,12 +316,13 @@ void check_speaker() {
     if (!ready("Listen to the doll: it will beep for 1 second")) {
         skip("Speaker", "skipped");
         i2s_driver_uninstall(I2S_NUM_1);
+        speaker_pins_low();
         return;
     }
     int16_t samples[512];  // 256 stereo frames: left, right, left, right ...
     for (int start = 0; start < 16000; start += 256) {
         for (int i = 0; i < 256; ++i) {
-            const int16_t value = 3000 * sinf(2 * PI * 440 * (start + i) / 16000.0f);  // 440 Hz
+            const int16_t value = 12000 * sinf(2 * PI * 440 * (start + i) / 16000.0f);  // 440 Hz
             samples[i * 2] = value;
             samples[i * 2 + 1] = value;
         }
@@ -327,6 +336,7 @@ void check_speaker() {
         fail("Speaker", "silent: VIN 5 V and GND (ESP32 GND), BCLK 16, LRC 17, DIN 5, both speaker wires on SPK+/SPK-");
     }
     i2s_driver_uninstall(I2S_NUM_1);
+    speaker_pins_low();
 }
 
 // ---------------------------------------------------------------------------
@@ -382,6 +392,7 @@ void check_servos() {
 }
 
 void setup() {
+    speaker_pins_low();  // no hiss while the other parts are tested
     servos_off_first();  // before the 1.5 s wait: the motors must never move by accident
     Serial.begin(115200);
     delay(1500);  // time to open the monitor

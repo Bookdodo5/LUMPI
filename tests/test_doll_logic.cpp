@@ -116,20 +116,16 @@ int main() {
         check(counts["final"] == 1, "zero-count table slots are reused");
     }
 
-    // 5. Knob steps: relative steps, hysteresis, clamped to 1..999, reset on new book.
+    // 5. Absolute knob: the whole turn covers 1..pages, with hysteresis at page borders.
     {
-        PageKnob knob;
-        knob.reset(2000);
-        check(!knob.step(2100, 200), "jitter under one step does not turn page");
-        check(knob.step(2200, 200) && knob.page == 2, "one step up -> page 2");
-        check(!knob.step(2050, 200) && knob.page == 2, "small dip back stays on page 2");
-        check(knob.step(2000, 200) && knob.page == 1, "full step down -> page 1");
-        check(!knob.step(1800, 200) && knob.page == 1, "clamped at page 1");
-        knob.page = 998;
-        knob.anchor = 1000;
-        check(knob.step(1600, 200) && knob.page == 999, "clamped at page 999");
-        knob.reset(3500);
-        check(knob.page == 1, "new book resets to page 1 regardless of knob position");
+        PageKnob knob;  // 4 pages: bands of 1024 counts, margin 341
+        check(knob.step(4095, 4) && knob.page == 4, "full turn -> last page");
+        check(knob.step(0, 4) && knob.page == 1, "zero -> page 1");
+        check(!knob.step(1100, 4) && knob.page == 1, "just over a border stays (hysteresis)");
+        check(knob.step(1400, 4) && knob.page == 2, "well past the border -> page 2");
+        check(!knob.step(1000, 4) && knob.page == 2, "small dip back stays on page 2");
+        check(knob.step(4095, 260) && knob.page == 260, "260-page book: full turn -> 260");
+        check(knob.step(4095, 3) && knob.page == 3, "shorter book: page snaps into range");
     }
 
     // 6. Quiet-mode noise summary.

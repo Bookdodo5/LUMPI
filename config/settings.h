@@ -66,7 +66,6 @@ constexpr int arm = 21, tongue = 22;                   // servo signals (orange 
 namespace doll_tuning {
 constexpr int book_on_fsr = 1000;          // FSR above this = a book is on the mat. Measured 2026-11-23 (1k resistor): empty 0, book 1800-2400
 constexpr int mic_shift = 14;              // NEW: INMP441 32-bit sample >> mic_shift -> 16-bit PCM. Lower = louder.
-constexpr int knob_step = 4095 / 20;       // NEW: ADC counts per page step (about 1/20 of a turn)
 constexpr uint32_t lift_grace_ms = 30000;  // NEW: lift-offs shorter than 30 s keep the session and mistake counts
 constexpr uint32_t proposal_timeout_ms = 30000; // NEW: how long "Call your teacher? Hold STOP" stays shown
 constexpr uint32_t stop_hold_ms = 2000;    // NEW: STOP hold length that calls the teacher
@@ -77,6 +76,9 @@ constexpr int arm_centre_us = 1500;        // NEW: calibrate with s1g_servos
 constexpr int arm_up_us = 1650;            // NEW: praise / wave peak
 constexpr int arm_wave_a_us = 1350;        // NEW: wave left
 constexpr int arm_wave_b_us = 1650;        // NEW: wave right
+constexpr int speaker_gain = 2;            // NEW: software volume x2 (about +6 dB). 3 cut the amp out on USB power; 1 = as recorded
+constexpr uint32_t dark_repeat_ms = 10000; // NEW: while dark, say "too dark" again 10 s after the last one ended
+constexpr int arm_droop_us = 1350;         // NEW: too dark: the arm sinks slowly to here ("sleepy")
 constexpr int tongue_centre_us = 1500;     // NEW: calibrate with s1g_servos
 constexpr int tongue_a_us = 1380;          // NEW: tongue move A
 constexpr int tongue_b_us = 1620;          // NEW: tongue move B

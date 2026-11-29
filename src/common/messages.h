@@ -30,7 +30,7 @@ constexpr const char* status = "/v1/status";       // GET  -> JSON (room + every
 // Gateway -> cloud.
 namespace cloud_route {
 constexpr const char* assess = "/v1/assess";         // POST ?node&attempt&passage&uid, body = recording -> "<code>,<word>" (+ S/W/P)
-constexpr const char* title = "/v1/book";            // GET  ?uid -> the book title (<= 20 characters, no commas) | 404
+constexpr const char* title = "/v1/book";            // GET  ?uid -> "<title>,<pages>" (title <= 20 characters, no commas) | 404
 } // namespace cloud_route
 
 // Commands the doll acts out.

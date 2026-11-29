@@ -190,37 +190,24 @@ struct MistakeCounts {
     }
 };
 
-// ---- 3. Relative page knob (1..999) ------------------------------------------------------
+// ---- 3. Absolute page knob: the whole turn covers page 1..pages ---------------------------
 
 struct PageKnob {
-    int page = 1, anchor = 0;
-    bool ready = false;
+    int page = 1;
 
-    void reset(int adc) {
-        page = 1;
-        anchor = adc;
-        ready = true;
-    }
-
-    bool step(int adc, int step_counts, int max_page = 999) {
-        if (!ready) {
-            reset(adc);
+    // adc 0..4095 -> page 1..pages. The page changes only when the knob is a third of a page
+    // (at least 8 counts) past the current page's band, so ADC jitter at a border never flickers.
+    bool step(int adc, int pages) {
+        pages = std::max(1, pages);
+        const float band = 4096.0f / pages;
+        const float margin = std::max(8.0f, band / 3);
+        const int target = std::min(pages, std::max(1, 1 + int(adc / band)));
+        const bool past = adc < (page - 1) * band - margin || adc >= page * band + margin;
+        if (target == page || (!past && page <= pages)) {
             return false;
         }
-        const int before = page;
-        while (step_counts > 0 && adc - anchor >= step_counts) {
-            anchor += step_counts;
-            if (page < max_page) {
-                page += 1;
-            }
-        }
-        while (step_counts > 0 && anchor - adc >= step_counts) {
-            anchor -= step_counts;
-            if (page > 1) {
-                page -= 1;
-            }
-        }
-        return page != before;
+        page = target;
+        return true;
     }
 };
 

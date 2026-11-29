@@ -688,7 +688,7 @@ void fetch_title() {
         return;
     }
     lock_dolls();
-    titles[next_title] = {uid, answer.substring(0, 20)};
+    titles[next_title] = {uid, answer.substring(0, 24)};  // "<title <= 20>,<pages>"
     next_title = (next_title + 1) % 4;
     unlock_dolls();
     Serial.printf("  nest    book       %s = %s\n", uid.c_str(), answer.c_str());

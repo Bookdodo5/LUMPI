@@ -187,7 +187,7 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(call("POST", path, b"", LAN_KEY)[0], 400)  # no recording
 
     def test_books_routes(self):
-        self.assertEqual(call("GET", "/v1/book?uid=FFFFFFFF", None, LAN_KEY), (200, "Fish"))
+        self.assertEqual(call("GET", "/v1/book?uid=FFFFFFFF", None, LAN_KEY), (200, "Fish,1"))
         self.assertEqual(call("GET", "/v1/book?uid=AAAAAAAA", None, LAN_KEY)[0], 404)  # unknown book
         self.assertEqual(call("GET", "/v1/book?uid=FFFFFFFF")[0], 401)
         self.assertEqual(call("GET", "/v1/word_audio?uid=FFFFFFFF&passage=1&word=1", None, LAN_KEY), (200, "RIFF"))

@@ -215,9 +215,12 @@ def score_words(words, heard):
 # ---- 3. A page's words and one word's practice clip ----------------------------------------
 
 def book(uid):
-    """The book's title for the doll's small screen: at most 20 characters, no commas (the nest
-    sends it to the doll as "ok,<title>")."""
-    return load_book(uid)["title"].encode("ascii", "ignore").decode().replace(",", "")[:20]  # ASCII: the doll's font
+    """"<title>,<pages>" for the doll: the title for its small screen (at most 20 characters, no
+    commas) and the last page number, which sets the page knob's range (the nest sends it on as
+    "ok,<title>,<pages>")."""
+    b = load_book(uid)
+    title = b["title"].encode("ascii", "ignore").decode().replace(",", "")[:20]  # ASCII: the doll's font
+    return f"{title},{max(int(p) for p in b['passages'])}"
 
 
 def word_audio(uid, page, index):

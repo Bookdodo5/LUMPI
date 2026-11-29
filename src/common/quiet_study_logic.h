@@ -16,7 +16,7 @@ struct NoiseState {
     bool warned_once = false;      // false until the first warning
 
     static constexpr uint32_t cooldown_ms = 30000;
-    static constexpr uint32_t default_threshold = 8000;
+    static constexpr uint32_t default_threshold = 3162;  // = 70 dB (20 log10 peak). Measured: silent 56-59 dB, talking 69-76 dB
 
     // Returns true when the nest should reply "command,5".
     bool on_noise(uint32_t peak, uint32_t threshold, uint32_t now_ms) {

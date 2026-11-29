@@ -202,11 +202,18 @@ inline void wifi_watch(bool reading_in_flight) {
         wifi_down_since_ms = 0;
         return;
     }
+    static uint32_t last_try_ms = 0;
     if (wifi_down_since_ms == 0) {
-        wifi_down_since_ms = millis();
+        wifi_down_since_ms = last_try_ms = millis();  // the first join (or Wi-Fi's own retry) gets 10 s alone
         wifi_drops += 1;
-        Serial.println("  nest    wifi       lost: reconnecting");
-        WiFi.reconnect();
+        Serial.println("  nest    wifi       not connected: retrying every 10 s");
+    } else if (millis() - last_try_ms >= 10000) {
+        last_try_ms = millis();
+        // WiFi.status(): 1 = network not found, 4 = wrong password/refused, 6 = disconnected
+        Serial.printf("  nest    wifi       still down (status %d, %lu s): trying again\n", int(WiFi.status()),
+                      (unsigned long)((millis() - wifi_down_since_ms) / 1000));
+        WiFi.disconnect();
+        WiFi.begin(LUMPI_WIFI_SSID, LUMPI_WIFI_PASSWORD);
     }
     if (millis() - wifi_down_since_ms > wifi_restart_after_ms && !reading_in_flight) {
         Serial.println("  nest    wifi       down for 5 minutes: restarting the nest");

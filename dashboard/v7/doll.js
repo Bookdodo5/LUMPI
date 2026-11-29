@@ -6,8 +6,8 @@
 // Noise lane, in dB. shortcut: placeholder bands until the doll microphone is calibrated (T09).
 const NOISE_MIN_DB = 40;
 const NOISE_MAX_DB = 90;
-const NOISY_DB = 60;
-const TOO_LOUD_DB = 70;
+const NOISY_DB = 62;   // silent room measured 56-59 dB
+const TOO_LOUD_DB = 70; // = the nest warning limit (peak 3162, quiet_study_logic.h)
 
 let dollId = Number(new URLSearchParams(location.search).get("doll"));
 if (!DOLL_IDS.includes(dollId)) {

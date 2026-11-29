@@ -255,7 +255,7 @@ instead: 0 = far left, 100 = far right, so 84 lands at (217.6, 81.8) on a circle
 | How long help shows (5 min) | — | `WINDOW_S` (lumpi.py:171) |
 | Teacher "near" (40 cm) | change `TEACHER_NEAR_CM` (and the bar scale `DISTANCE_MAX_CM`) in app.js only; the labels, bar and green zone follow | `teacher_margin_cm` (config/settings.h, `room::`) |
 | Light zones (dark under 5 lx, bright from 8 lx, held 3 s) | change `DARK_LUX`, `BRIGHT_LUX`, `DARK_HOLD_S` (and the log scale end `LUX_MAX`) in app.js only; the arcs, labels and note follow | `dark_lux`, `bright_lux`, `dark_hold_ms` (config/settings.h, `room::`) |
-| Noise bands (60 / 70 dB) | `NOISY_DB` (doll.js:9), `TOO_LOUD_DB` (doll.js:10) | none |
+| Noise bands (62 / 70 dB; 70 = nest warning limit) | `NOISY_DB` (doll.js:9), `TOO_LOUD_DB` (doll.js:10) | none |
 | Reading activities | `READING_ACTIVITIES` (shared.js:20) | `READING` (lumpi.py:18) |
 
 After a change, reload the page in the browser (no build step is needed).

@@ -44,7 +44,8 @@ class Session {
     uint32_t result_word = 0; // which page word to retry; only meaningful for code 2
 
     static constexpr uint32_t max_bytes = 320000;     // 10 s of 16 kHz 16-bit audio
-    static constexpr uint32_t max_chunk_bytes = 8192; // one piece = 256 ms (4096 samples)
+    static constexpr uint32_t max_chunk_bytes = 16384; // one piece, as 16-bit audio: 512 ms (8192 samples).
+                                                        // The doll sends it as 8192 mu-law bytes (mulaw.h).
     static constexpr uint32_t max_passage = 999;
     static constexpr uint32_t recording_timeout_ms = 10000;
     static constexpr uint32_t assessing_timeout_ms = 45000;

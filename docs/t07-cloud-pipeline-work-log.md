@@ -294,3 +294,34 @@ Still to do by the owner: new long LUMPI_LAN_KEY on Vercel and in every config/p
 - 2026-11-30 page knob speed now grows smoothly (1.5 pages/s at the middle zone's edge to 30 pages/s at the end, squared curve), middle zone ±700 counts.
 - 2026-11-30 page knob: geometric speed 1.5 -> 60 pages/s, middle zone 30% (±614).
 - 2026-11-30 page knob: 1 -> 60 pages/s, exponent t squared (gentle first half, ramps near the end).
+- 2026-11-30 doll stuck on 'Checking...': upload_reading waited forever for an end block when RECORD was let go before the capture task started; every later recording then paired with the wrong attempt (nest: starts with no chunks -> TIMEOUT, 'last reading not finished'). Fixed: leave the wait when capture is idle and not recording. Open: nest answered 'flash is full' on chunk 1 of attempt 1, cause not yet known (need the nest's boot 'Free flash' line).
+- 2026-11-30 doll 'straight to Checking': rec_pool_hit (set when the 10-slot audio pool ran out because the nest answered /v1/start slowly or not at all) was never cleared, so every later RECORD press stopped at once (CSV held_ms = 2). Now cleared on each RECORD press. Doll prints '[net] start/chunk/finish not accepted' with the nest's answer. Open: why start failed in that run (nest MESSAGES lines needed).
+
+## Readings never reached the cloud: LittleFS taken out of the audio paths (2026-11-30)
+
+- Symptom: every reading gave "Let us try again"; the doll reset (RFID/OLED cleared) after a phrase.
+- Evidence: nest `chunk index=0 -> 409 the nest's flash is full` with 1184 KB free (LittleFS write refused); doll
+  `[sound] read failed at byte 61440` at the same offsets every time, then `assert failed: lfs_file_read ...
+  lfs_mlist_isopen` -> panic reboot (`CSV,boot,1,panic`). The cloud was fine (book 200, events 200): no audio got there.
+- Fix: nest recordings + word clips go to a raw `rec` partition (`partitions_nest.csv`, envs nest/nest_sh1106 only),
+  `nest_parts::FlashSlot`: erase per 4 KB sector, write, read back; any failure prints `FLASH chunk N not stored: <step
+  at 0xADDR: ESP_ERR_...>` and `CSV,flash_fail`. Boot self-test writes/reads 64 KB (`Recording flash ... OK`) and stops
+  the nest with the exact reason if not. LittleFS now only holds the dashboard outbox.
+- Doll phrases: `tools/pio_doll_data.py` packs `data_doll/**/*.wav` as one raw block ("LPHR" index) in the spiffs
+  partition; still uploaded with Upload Filesystem Image. Boot shows `phrases=8`; reads are esp_partition_read with exact
+  errors, no file system. OTA (E6) keeps its two app slots on the dolls.
+- Also: `rec_pool_hit` reset on each RECORD press; upload wait breaks when capture never started; `[net] start/chunk/
+  finish not accepted` lines. Builds: doll, doll_2, nest, nest_sh1106 OK; phrase image checked byte for byte.
+  NOT yet run on the boards. Re-test: upload nest_sh1106; doll: Upload + Upload Filesystem Image.
+- Review (independent agent): approved. Applied: packer refuses >16 phrases / long UTF-8 names; nest removes old /rec and /clip files at boot. Left: tiny capture-start race in upload_reading (documented in code).
+- Phrase packer: post-action by path missed on Windows (relative .pio\\build); now listed as pre: and post: and hooks the buildfs alias's own node. Verified with Windows PlatformIO in the normal folder: 958528 bytes, 8 phrases match.
+- Flash fix confirmed on hardware (nest 'Recording flash OK', doll phrases=8). New blocker: doll->nest requests time out (start: TCP connect timeout over the phone hotspot, logged as -1). Added: doll '[net] ... no answer from the nest' (any failed request, ms + RSSI); nest 'SLOW' lines (>800 ms). Next: separate network loss from a slow nest.
+- Network check from the laptop on Biotin B7 (2026-11-30): before the phone's hotspot settings change, 7/20 TCP connects failed and connects took 1-3.7 s (SYN resends). After the change: pings 0% loss; raw socket test 20/20 empty + 20/20 8 KB requests OK, median 0.10/0.17 s, worst 0.45 s. (curl.exe on Windows hung on every reply: a curl quirk, not the nest.) Full 1500-byte packets are dropped by this hotspot, but ESP32 TCP segments are 1476 B so the dolls are not affected.
+- 2026-11-30 'Let us try again' root cause: Runpod endpoint 'assess' (y1w5ll6hvg8v5d) had workers.max=0 (kill switch) -> runsync 409 -> cloud 'assess answered 4,0: HTTPError 409' (Vercel logs, 4 readings). Owner OK'd: set max=1, min=0, idleTimeout 30 (read back: version 6, max 1, min 0). SET BACK TO max=0 WHEN TESTING ENDS. Still open: recordings cut at 2.6 s (81920 B = full doll pool) when chunks stall on the phone hotspot.
+- 2026-11-30 cut-offs: (1) pool slots leaked (readings went 10 -> 3 pieces): blocks now carry their attempt number, stale ones are handed back, reclaim_pool() checks all 10 slots after every reading and prints '[audio] N of 10 slots lost: pool rebuilt'. (2) doll sends mu-law (src/common/mulaw.h), nest rebuilds 16-bit before storing: pool = 5.1 s, half the Wi-Fi load; Session::max_chunk_bytes 16384 (decoded). Doll + nest must both be uploaded. Tests + doll/doll_2/nest/nest_sh1106 builds pass; not yet on hardware.
+- 2026-11-30 review fixes (independent agent): upload_reading keeps its own attempt number (blocks of a newer
+  reading are pushed back, older ones handed back); drain_audio filters by attempt; pool_lock keeps reclaim_pool()
+  and "start recording" apart; stale test/comments updated (chunk cap 16384, mu-law bodies).
+- Cloud keeps a WAV of every recording it is sent, before the AI hears it: Supabase Storage bucket "books",
+  recordings/<date>/<time>-doll<n>-a<attempt>-<uid>.wav (`_plumbing.keep_recording`, max 2 s, never blocks grading).
+  Tests: tests.test_cloud + tests.test_add_book OK (add_book test updated to "Cats,3"). NOT deployed yet (needs push).

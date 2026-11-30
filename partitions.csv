@@ -1,4 +1,6 @@
 # Name, Type, SubType, Offset, Size
+# Dolls and bench tests. app1 = the second slot for over-the-air updates (E6). spiffs on a doll =
+# the spoken phrases as one raw block (tools/pio_doll_data.py), not a file system.
 nvs,data,nvs,0x9000,0x5000
 otadata,data,ota,0xe000,0x2000
 app0,app,ota_0,0x10000,0x160000

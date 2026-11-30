@@ -29,11 +29,14 @@ FILES = {"/storage/v1/object/books/FFFFFFFF.json": json.dumps(BOOK).encode(),
          "/storage/v1/object/books/words/en-gb/fish.wav": b"RIFF"}
 RIGHT = ["ð", "ə", "f", "ɪ", "ʃ", "s", "w", "ɪ", "m", "z"]  # what the AI hears when all is read right
 HEARD = RIGHT
+SAVED = []  # (path, body) of every Storage upload
 
 
-def fake_supabase(method, path, body=None, headers=None):
+def fake_supabase(method, path, body=None, headers=None, timeout=None):
     """Storage = FILES. Database: understands only the inserts and filters the code sends."""
     if path.startswith("/storage/"):
+        if method == "POST":
+            SAVED.append((path, body))
         return FILES.get(path)
     if method == "POST":
         new = [row for row in json.loads(body) if all(old["event_id"] != row["event_id"] for old in ROWS)]
@@ -185,6 +188,9 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(call("POST", path.replace("FFFFFFFF", "AAAAAAAA"), b"\0\0", LAN_KEY), (200, "4,0"))  # no book
         self.assertEqual(call("POST", path.replace("uid=FFFFFFFF", "uid=../x"), b"\0\0", LAN_KEY)[0], 400)
         self.assertEqual(call("POST", path, b"", LAN_KEY)[0], 400)  # no recording
+        kept = [(p, b) for p, b in SAVED if "/recordings/" in p]
+        self.assertTrue(kept and kept[0][1][:4] == b"RIFF" and kept[0][1][44:] == b"\0\0" * 100)  # WAV to listen to
+        self.assertTrue(kept[0][0].endswith("-doll1-a2-FFFFFFFF.wav"))
 
     def test_books_routes(self):
         self.assertEqual(call("GET", "/v1/book?uid=FFFFFFFF", None, LAN_KEY), (200, "Fish,1"))

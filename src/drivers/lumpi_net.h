@@ -13,6 +13,7 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WiFiClientSecure.h>
 #include <ctime>
 #include <esp_system.h>
@@ -50,6 +51,16 @@ inline const char* reset_reason() {
 
 inline bool connected() {
     return WiFi.status() == WL_CONNECTED;
+}
+
+// Wi-Fi power saving OFF, checked: with it on, the radio naps between beacons and messages TO this
+// board crawl in (seen 2026-11-30: the nest's own cloud calls fine, the doll's requests timing out).
+// Returns "off" or what the chip actually reports.
+inline const char* force_awake() {
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    esp_wifi_get_ps(&ps);
+    return ps == WIFI_PS_NONE ? "off" : (ps == WIFI_PS_MIN_MODEM ? "ON (min modem)" : "ON (max modem)");
 }
 
 // Unix seconds, or 0 until the internet clock has answered (the board starts at 1970).

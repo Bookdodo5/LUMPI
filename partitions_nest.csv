@@ -1,0 +1,9 @@
+# Name, Type, SubType, Offset, Size
+# The nest only. rec = recordings and word clips, written directly (no file system): it replaces
+# the second app slot (the nest has no over-the-air updates). spiffs stays where it was, so the
+# LittleFS outbox (dashboard events) survives the change.
+nvs,data,nvs,0x9000,0x5000
+otadata,data,ota,0xe000,0x2000
+app0,app,ota_0,0x10000,0x160000
+rec,data,0x40,0x170000,0x160000
+spiffs,data,spiffs,0x2d0000,0x130000

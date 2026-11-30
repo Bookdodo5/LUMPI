@@ -2,13 +2,13 @@
 // PLUMBING FOR THE DOLL (src/app/station/doll.cpp). Read doll.cpp first to understand LUMPI.
 //
 // Hardware setup and helpers: servos (<= 3 s cut), CHANGE button ISRs (E2), FSR/knob/MFRC522,
-// INMP441 mic (I2S0), MAX98357A speaker (I2S1 + LittleFS WAV + HTTP clip stream),
+// INMP441 mic (I2S0), MAX98357A speaker (I2S1 + raw phrase block + HTTP clip stream),
 // OLED (own driver: src/drivers/oled.h), nest HTTP retries, Wi-Fi/OTA, and CSV loggers.
 #include <Arduino.h>
 #include <Wire.h>  // listed here so PlatformIO finds the library oled.h uses
 #include <ArduinoOTA.h>
 #include <HTTPClient.h>
-#include <LittleFS.h>
+#include <esp_partition.h>
 #include <MFRC522.h>
 #include <SPI.h>
 #include <WiFi.h>
@@ -26,10 +26,11 @@
 
 namespace doll_parts {
 
-inline bool mic_ok = false, speaker_ok = false, fs_ok = false, rfid_ok = false;
+inline bool mic_ok = false, speaker_ok = false, rfid_ok = false;
+inline int phrases_found = 0;  // spoken phrases in the raw block (0 = Upload Filesystem Image needed)
 inline MFRC522 rfid(doll_pins::rfid_cs, MFRC522::UNUSED_PIN);
 
-struct AudioBlock { int slot; size_t bytes; bool final_block; };
+struct AudioBlock { int slot; size_t bytes; bool final_block; uint32_t attempt; };  // bytes = mu-law bytes = samples
 struct ClipSlice { uint16_t bytes; int16_t samples[256]; };
 struct ReadingStats {
     uint32_t attempt = 0, held_ms = 0, chunks = 0, chunk_tries = 0;
@@ -201,7 +202,44 @@ inline bool read_rfid(char* uid_out, size_t cap) {
     return pos >= 8;
 }
 
-// ---- 4. Mic (INMP441, I2S0) & Speaker (MAX98357A, I2S1 + LittleFS WAV) -------------------
+// ---- 4. Mic (INMP441, I2S0) & Speaker (MAX98357A, I2S1 + raw phrase block) ---------------
+
+// The spoken phrases: one raw block in the "spiffs" partition, made by tools/pio_doll_data.py
+// ("Upload Filesystem Image"). No file system: LittleFS failed reads here on 2026-11-30 and once
+// crashed the doll. Layout: "LPHR", count, then {name[32], offset, length} per WAV file.
+struct Phrase { char name[32]; uint32_t offset, length; };
+inline Phrase phrase_index[16];
+inline const esp_partition_t* phrase_part = nullptr;
+
+// Reads from the phrase block; on a flash error says exactly where and why, and returns false.
+inline bool phrase_read(uint32_t at, void* out, size_t n, const char* what) {
+    const esp_err_t e = esp_partition_read(phrase_part, at, out, n);
+    if (e != ESP_OK) {
+        Serial.printf("[sound] %s: flash read of %u bytes at 0x%lx failed: %s\n", what, unsigned(n),
+                      (unsigned long)at, esp_err_to_name(e));
+    }
+    return e == ESP_OK;
+}
+
+inline void phrases_begin() {
+    phrase_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+    char magic[4] = {};
+    uint32_t count = 0;
+    if (!phrase_part || !phrase_read(0, magic, 4, "index") || memcmp(magic, "LPHR", 4) != 0 ||
+        !phrase_read(4, &count, 4, "index") || count > 16 ||
+        !phrase_read(8, phrase_index, count * sizeof(Phrase), "index")) {
+        Serial.println("[sound] no phrases: select this doll env and click Upload Filesystem Image");
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        phrase_index[i].name[sizeof(phrase_index[i].name) - 1] = '\0';
+        if (phrase_index[i].offset + phrase_index[i].length > phrase_part->size) {
+            Serial.printf("[sound] phrase block broken at %s: Upload Filesystem Image again\n", phrase_index[i].name);
+            return;
+        }
+    }
+    phrases_found = int(count);
+}
 
 inline void audio_init() {
     i2s_config_t rx = {};
@@ -222,7 +260,7 @@ inline void audio_init() {
         REG_SET_BIT(I2S_CONF_REG(I2S_NUM_0), I2S_RX_MSB_SHIFT);
     }
 
-    fs_ok = LittleFS.begin(false);
+    phrases_begin();
     i2s_config_t tx = {};
     tx.mode = i2s_mode_t(I2S_MODE_MASTER | I2S_MODE_TX);
     tx.sample_rate = lumpi::sample_rate_hz;
@@ -293,55 +331,53 @@ inline void speaker_write_mono(const int16_t* mono, size_t samples) {
 }
 
 inline void play_wav_file(const char* path) {
-    if (!speaker_ok || !fs_ok) {
+    if (!speaker_ok) {
         return;
     }
-    File f = LittleFS.open(path, "r");
-    if (!f) {
-        Serial.printf("[sound] %s missing: run Upload Filesystem Image on this doll env\n", path);
+    const Phrase* p = nullptr;
+    for (int i = 0; i < phrases_found; ++i) {
+        if (strcmp(phrase_index[i].name, path) == 0) {
+            p = &phrase_index[i];
+        }
+    }
+    if (!p) {
+        Serial.printf("[sound] %s missing: select this doll env and click Upload Filesystem Image\n", path);
         return;
     }
-    f.seek(12);
-    char id[4] = {};
-    uint32_t left = 0, rate = lumpi::sample_rate_hz;
-    while (f.read(reinterpret_cast<uint8_t*>(id), 4) == 4 && f.read(reinterpret_cast<uint8_t*>(&left), 4) == 4) {
+    // WAV = "RIFF" size "WAVE", then chunks {id, length, bytes}: "fmt " has the rate, "data" the sound.
+    const uint32_t end = p->offset + p->length;
+    uint32_t at = p->offset + 12, rate = lumpi::sample_rate_hz, left = 0;
+    while (at + 8 <= end) {
+        char id[4];
+        uint32_t len = 0;
+        if (!phrase_read(at, id, 4, path) || !phrase_read(at + 4, &len, 4, path)) {
+            return;
+        }
+        if (memcmp(id, "fmt ", 4) == 0 && !phrase_read(at + 12, &rate, 4, path)) {  // after format + channels
+            return;
+        }
         if (memcmp(id, "data", 4) == 0) {
+            at += 8;
+            left = min(len, end - at);
             break;
         }
-        const uint32_t next = f.position() + left + (left & 1);
-        if (memcmp(id, "fmt ", 4) == 0) {
-            f.seek(f.position() + 4);  // skip format + channels: the sample rate comes next
-            f.read(reinterpret_cast<uint8_t*>(&rate), 4);
-        }
-        f.seek(next);
-        left = 0;
+        at += 8 + len + (len & 1);
     }
     if (rate != lumpi::sample_rate_hz) {
-        i2s_set_sample_rates(I2S_NUM_1, rate);  // the phrase files are 22050 Hz; clips from the cloud 16000 Hz
+        i2s_set_sample_rates(I2S_NUM_1, rate);
     }
-    const uint32_t t0 = millis(), total = left, data_start = f.position();
+    const uint32_t t0 = millis(), total = left;
     int16_t buf[256];
     while (left > 0) {
-        const size_t want = min<uint32_t>(sizeof(buf), left);
-        const uint32_t at = data_start + (total - left);  // our own count: a dead handle reports -1
-        size_t got = f.read(reinterpret_cast<uint8_t*>(buf), want);
-        for (int retry = 0; got < 2 && retry < 5; ++retry) {  // a flash read can fail once: reopen and go on
-            Serial.printf("[sound] read failed at byte %lu, retry %d\n", (unsigned long)at, retry + 1);
-            f.close();
-            delay(5);
-            f = LittleFS.open(path, "r");
-            if (f && f.seek(at)) {
-                got = f.read(reinterpret_cast<uint8_t*>(buf), want);
-            }
-        }
-        if (got < 2) {
+        const uint32_t want = min<uint32_t>(sizeof(buf), left & ~1u);
+        if (want == 0 || !phrase_read(at, buf, want, path)) {
             break;
         }
-        speaker_write_mono(buf, got / 2);
-        left -= got;
+        speaker_write_mono(buf, want / 2);
+        at += want;
+        left -= want;
         esp_task_wdt_reset();
     }
-    f.close();
     Serial.printf("[sound] %s: %lu of %lu bytes at %lu Hz in %lu ms\n", path, (unsigned long)(total - left),
                   (unsigned long)total, (unsigned long)rate, (unsigned long)(millis() - t0));
     i2s_zero_dma_buffer(I2S_NUM_1);
@@ -357,8 +393,14 @@ inline void play_wav_file(const char* path) {
 inline int tell_nest(const char* method, const char* route, const String& extra, String& answer,
                      const uint8_t* body = nullptr, size_t len = 0, uint32_t wait_ms = 5000) {
     const String url = String(LUMPI_GATEWAY_URL) + route + "?node=" + String(LUMPI_NODE_ID) + extra;
-    return lumpi_net::request(method, url, body, len, body ? "application/octet-stream" : nullptr,
-                              answer, wait_ms);
+    const uint32_t t0 = millis();
+    const int code = lumpi_net::request(method, url, body, len, body ? "application/octet-stream" : nullptr,
+                                        answer, wait_ms);
+    if (code < 0) {  // -1 = no TCP connection in time (the nest never answered), -11 = connected, no reply
+        Serial.printf("[net] %s %s: no answer from the nest (%d %s) after %lu ms, Wi-Fi %d dBm\n", method, route,
+                      code, answer.c_str(), (unsigned long)(millis() - t0), WiFi.RSSI());
+    }
+    return code;
 }
 
 // Returns 1 = "dark", 0 = "ok", -1 = no answer.
@@ -371,7 +413,7 @@ inline int send_presence(bool present, uint32_t fsr, bool quiet) {
                : -1;
 }
 
-// Sends one 8192-byte chunk with up to 5 tries (1500 ms ACK timeout). 409 aborts immediately.
+// Sends one chunk (up to 8192 mu-law bytes = 512 ms) with up to 5 tries (1500 ms ACK timeout). 409 aborts immediately.
 inline bool send_chunk(uint32_t attempt, uint32_t index, const uint8_t* data, size_t len, uint32_t& tries) {
     String ans;
     const String q = "&attempt=" + String(attempt) + "&index=" + String(index);
@@ -467,7 +509,8 @@ inline void wifi_maintain(bool idle) {
                 ArduinoOTA.begin();
                 ota_started = true;
             }
-            Serial.printf("[wifi] connected %s (%d dBm)\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+            Serial.printf("[wifi] connected %s (%d dBm), power saving %s, nest %s\n", WiFi.localIP().toString().c_str(),
+                          WiFi.RSSI(), lumpi_net::force_awake(), LUMPI_GATEWAY_URL);
         }
         if (idle && ota_started) {
             ArduinoOTA.handle();

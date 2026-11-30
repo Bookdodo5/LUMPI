@@ -8,10 +8,12 @@ The leading "_" stops Vercel turning this file into a web address of its own.
 import base64
 import gzip
 import hmac
+import io
 import json
 import os
 import re
 import time
+import wave
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,7 +39,7 @@ def time_left(keep=0.0):
     return max(0.5, deadline["at"] - time.monotonic() - keep)
 
 
-def supabase(method, path, body=None, headers=None):
+def supabase(method, path, body=None, headers=None, timeout=None):
     """One call to Supabase with the secret key. Returns the reply bytes, or None if not found (404)."""
     key = os.environ["SUPABASE_SECRET_KEY"]
     all_headers = {"apikey": key, "Authorization": "Bearer " + key, "Content-Type": "application/json",
@@ -46,7 +48,7 @@ def supabase(method, path, body=None, headers=None):
         all_headers["Accept-Encoding"] = "gzip"
     request = urllib.request.Request(os.environ["SUPABASE_URL"] + path, data=body, method=method, headers=all_headers)
     try:
-        with urllib.request.urlopen(request, timeout=time_left()) as reply:
+        with urllib.request.urlopen(request, timeout=min(time_left(), timeout or 20)) as reply:
             raw = reply.read()
             return gzip.decompress(raw) if reply.headers.get("Content-Encoding") == "gzip" else raw
     except urllib.error.HTTPError as error:
@@ -77,6 +79,24 @@ def db_insert(event):
 
 def storage_path(name):
     return "/storage/v1/object/books/" + urllib.parse.quote(name)
+
+
+def keep_recording(uid, node, attempt, audio):
+    """A WAV copy of each recording the nest sends, BEFORE the AI hears it, so a person can listen to
+    exactly what was graded: Storage bucket "books", folder recordings/<date>/ (16 kHz, 16-bit, mono).
+    At most 2 s of the nest's wait; a failure is printed and grading goes on."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(audio)
+    name = time.strftime("recordings/%Y-%m-%d/%H%M%S", time.gmtime()) + f"-doll{node}-a{attempt}-{uid}.wav"
+    try:
+        supabase("POST", storage_path(name), out.getvalue(), {"Content-Type": "audio/wav", "x-upsert": "true"},
+                 timeout=2)
+    except OSError as error:
+        print(f"recording not kept: {error!r}")
 
 
 def load_book(uid):

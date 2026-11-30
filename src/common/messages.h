@@ -15,7 +15,7 @@ namespace lumpi {
 // Doll -> gateway (the 11 routes on the nest).
 namespace route {
 constexpr const char* start = "/v1/start";         // POST ?node&attempt&passage&uid&fsr -> "ok" | 409 dark | 409
-constexpr const char* chunk = "/v1/chunk";         // PUT  ?node&attempt&index, body 2..8192 even bytes -> "<index>" | 409
+constexpr const char* chunk = "/v1/chunk";         // PUT  ?node&attempt&index, body 1..8192 mu-law bytes (nest rebuilds 16-bit) -> "<index>" | 409
 constexpr const char* finish = "/v1/finish";       // POST ?node&attempt&chunks&bytes -> "assessing" | 409 totals differ
 constexpr const char* attempt = "/v1/attempt";     // GET  ?node&attempt -> "pending" | "result,<code>,<word>" (+ S/W/P) | 409
 constexpr const char* word_clip = "/v1/word_clip"; // GET  ?node&attempt&word -> 200 audio/wav | 409 no clip

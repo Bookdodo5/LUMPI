@@ -8,6 +8,7 @@
 #include <string>
 
 #include "doll_logic.h"
+#include "mulaw.h"
 
 using namespace doll_logic;
 
@@ -147,6 +148,25 @@ int main() {
         check(knob.step(2048, 3, t + 50) && knob.page == 3, "shorter book: page snaps into range");
         hold(0, 40, 3000);
         check(knob.page == 1, "turned left: stops at page 1");
+    }
+
+    // 5b. mu-law: the doll halves its audio, the nest rebuilds it. Error stays small for speech.
+    {
+        bool close = true, silent = mulaw::decode(mulaw::encode(0)) == 0;
+        int worst = 0;
+        for (int x = -32768; x <= 32767; x += 7) {
+            const int err = std::abs(mulaw::decode(mulaw::encode(int16_t(x))) - x);
+            const int allowed = std::max(16, std::abs(x) / 16) + (std::abs(x) > 32635 ? 140 : 0);  // + clip at the ends
+            close = close && err <= allowed;
+            if (std::abs(x) >= 256) {  // speech level; tiny values like 1 -> 0 are inaudible
+                worst = std::max(worst, err * 1000 / std::abs(x));
+            }
+        }
+        check(silent, "mu-law: silence stays silence");
+        check(close, "mu-law: every sample comes back within 1/16 of its size");
+        check(mulaw::decode(mulaw::encode(-32768)) < -32000 && mulaw::decode(mulaw::encode(32767)) > 32000,
+              "mu-law: loudest samples keep their sign and size");
+        std::printf("      worst relative error at speech levels: %.1f%%\n", worst / 10.0);
     }
 
     // 6. Quiet-mode noise summary.

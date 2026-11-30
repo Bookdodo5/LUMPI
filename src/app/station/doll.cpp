@@ -19,6 +19,7 @@
 
 #include <atomic>
 
+#include "mulaw.h"
 #include "doll_logic.h"
 #include "doll_parts.h"
 #include "messages.h"
@@ -37,8 +38,8 @@ enum NetEvt : uint8_t { EVT_DARK_ON, EVT_DARK_OFF, EVT_BOOK, EVT_GRADE, EVT_CANC
 struct NetJob { NetKind kind; uint32_t arg; float db; };
 struct FbJob { uint32_t command; bool log_csv; char l1[24], l2[24], l3[24], l4[24]; };
 
-constexpr size_t chunk_bytes = Session::max_chunk_bytes;  // 8192 B = 256 ms
-constexpr int pool_blocks = 10;  // 80 kB = 2.5 s of slack while Wi-Fi stalls
+constexpr size_t chunk_bytes = 8192;  // one slot = 8192 mu-law samples = 512 ms (Session counts it as 16384 B)
+constexpr int pool_blocks = 10;  // 80 kB = 5.1 s of mu-law audio: slack while Wi-Fi stalls
 uint8_t* audio_pool = nullptr;
 QueueHandle_t free_slots, audio_queue, net_queue, evt_queue, fb_queue, clip_queue;
 
@@ -154,19 +155,24 @@ void capture_task(void*) {
             if (doll_parts::mic_ok) {
                 i2s_zero_dma_buffer(I2S_NUM_0);
             }
-            size_t total = 0;
+            const uint32_t attempt = cur_attempt;  // every block carries its reading's number
+            size_t total = 0;                       // as 16-bit bytes (2 per sample), like Session and the nest
+            int16_t pcm[256];
             while (mode == M_RECORDING && total < Session::max_bytes) {
                 int slot = -1;
                 if (xQueueReceive(free_slots, &slot, pdMS_TO_TICKS(150)) != pdTRUE) {
                     rec_pool_hit = true;  // Wi-Fi stalled: end cleanly at last whole block
                     break;
                 }
-                int16_t* dst = reinterpret_cast<int16_t*>(audio_pool + static_cast<size_t>(slot) * chunk_bytes);
-                size_t n = 0;
-                const size_t cap = chunk_bytes / 2;
-                while (mode == M_RECORDING && n < cap && total + n * 2 < Session::max_bytes) {
-                    const size_t want = min<size_t>(256, min(cap - n, (Session::max_bytes - total) / 2 - n));
-                    n += doll_parts::mic_read_pcm16(dst + n, want);
+                uint8_t* dst = audio_pool + static_cast<size_t>(slot) * chunk_bytes;
+                size_t n = 0;  // samples in this slot (= mu-law bytes)
+                while (mode == M_RECORDING && n < chunk_bytes && total + n * 2 < Session::max_bytes) {
+                    const size_t want = min<size_t>(256, min(chunk_bytes - n, (Session::max_bytes - total) / 2 - n));
+                    const size_t got = doll_parts::mic_read_pcm16(pcm, want);
+                    for (size_t i = 0; i < got; ++i) {
+                        dst[n + i] = mulaw::encode(pcm[i]);  // half the size: the pool holds 5.1 s, not 2.6 s
+                    }
+                    n += got;
                     esp_task_wdt_reset();
                 }
                 if (n == 0) {
@@ -174,10 +180,10 @@ void capture_task(void*) {
                     break;
                 }
                 total += n * 2;
-                const doll_parts::AudioBlock b = {slot, n * 2, false};
+                const doll_parts::AudioBlock b = {slot, n, false, attempt};
                 xQueueSend(audio_queue, &b, portMAX_DELAY);
             }
-            const doll_parts::AudioBlock end = {-1, 0, true};
+            const doll_parts::AudioBlock end = {-1, 0, true, attempt};
             xQueueSend(audio_queue, &end, portMAX_DELAY);
             capture_active = false;
             continue;
@@ -202,15 +208,19 @@ void capture_task(void*) {
 
 // ---- Task 2: net_task (Core 0, Priority 2 = beside Wi-Fi) --------------------------------
 
-void drain_audio() {
+void drain_audio(uint32_t attempt) {
     const uint32_t t0 = millis();
     while (millis() - t0 < 1500) {
         doll_parts::AudioBlock b = {};
         if (xQueueReceive(audio_queue, &b, pdMS_TO_TICKS(100)) == pdTRUE) {
+            if (b.attempt > attempt) {  // the next reading's: leave it
+                xQueueSendToFront(audio_queue, &b, portMAX_DELAY);
+                return;
+            }
             if (b.slot >= 0) {
                 xQueueSend(free_slots, &b.slot, portMAX_DELAY);
             }
-            if (b.final_block) {
+            if (b.final_block && b.attempt == attempt) {
                 return;
             }
         } else if (!capture_active) {
@@ -219,22 +229,50 @@ void drain_audio() {
     }
 }
 
+// After every reading all pool slots must be free again. A lost slot made every later recording
+// shorter (2026-11-30: 10 pieces, then 3). Hands back blocks still queued; if slots are still
+// missing it says so on the monitor and rebuilds the pool.
+SemaphoreHandle_t pool_lock;  // reclaim_pool() and "start recording" never run at the same moment
+
+void reclaim_pool() {
+    xSemaphoreTake(pool_lock, portMAX_DELAY);
+    doll_parts::AudioBlock b = {};
+    while (!capture_active && mode != M_RECORDING && xQueueReceive(audio_queue, &b, 0) == pdTRUE) {
+        if (b.slot >= 0) {
+            xQueueSend(free_slots, &b.slot, 0);
+        }
+    }
+    const int free_now = int(uxQueueMessagesWaiting(free_slots));
+    if (free_now != pool_blocks && !capture_active && mode != M_RECORDING) {
+        Serial.printf("[audio] %d of %d slots lost: pool rebuilt\n", pool_blocks - free_now, pool_blocks);
+        xQueueReset(free_slots);
+        for (int i = 0; i < pool_blocks; ++i) {
+            xQueueSend(free_slots, &i, 0);
+        }
+    }
+    xSemaphoreGive(pool_lock);
+}
+
 void upload_reading(uint32_t& last_presence_ms) {
+    // This reading's number, kept: the child may press RECORD again (attempt + 1) while this one
+    // is still being sent, and its blocks must not be mixed with this one's.
+    const uint32_t attempt = cur_attempt;
     latest_stats = {};
-    latest_stats.attempt = cur_attempt;
+    latest_stats.attempt = attempt;
     latest_reply = {};
     latest_reply.valid = true;
     latest_reply.code = uncertain;
 
     String ans;
-    const String start_q = "&attempt=" + String(cur_attempt) + "&passage=" + String(cur_passage) +
+    const String start_q = "&attempt=" + String(attempt) + "&passage=" + String(cur_passage) +
                            "&uid=" + String(cur_uid) + "&fsr=" + String(cur_fsr);
     const int code = doll_parts::tell_nest("POST", route::start, start_q, ans);
     if (code != 200) {
+        Serial.printf("[net] start %lu not accepted: %d %s\n", (unsigned long)attempt, code, ans.c_str());
         if (mode == M_RECORDING) {
             mode = M_CHECKING;
         }
-        drain_audio();
+        drain_audio(attempt);
         if (code == 409 && ans.indexOf("dark") >= 0) {
             post_evt(EVT_DARK_ON);
             post_evt(EVT_CANCEL);
@@ -257,6 +295,22 @@ void upload_reading(uint32_t& last_presence_ms) {
         }
         doll_parts::AudioBlock b = {};
         if (xQueueReceive(audio_queue, &b, pdMS_TO_TICKS(200)) != pdTRUE) {
+            // RECORD let go before the capture task ever started: no end block will come. Without
+            // this the doll sat on "Checking..." for good and paired every later recording with
+            // the wrong attempt. ponytail: a tiny race remains if the capture task starts this instant.
+            if (!capture_active && mode != M_RECORDING) {
+                break;
+            }
+            continue;
+        }
+        if (b.attempt > attempt) {  // the next reading has begun: leave its blocks for it, end this one
+            xQueueSendToFront(audio_queue, &b, portMAX_DELAY);
+            break;
+        }
+        if (b.attempt < attempt) {  // left over from an earlier reading: hand its slot back, ignore it
+            if (b.slot >= 0) {
+                xQueueSend(free_slots, &b.slot, portMAX_DELAY);
+            }
             continue;
         }
         if (b.final_block) {
@@ -267,21 +321,23 @@ void upload_reading(uint32_t& last_presence_ms) {
             continue;
         }
         const uint8_t* data = audio_pool + static_cast<size_t>(b.slot) * chunk_bytes;
-        const bool acked = doll_parts::send_chunk(cur_attempt, latest_stats.chunks, data, b.bytes,
+        const bool acked = doll_parts::send_chunk(attempt, latest_stats.chunks, data, b.bytes,
                                                   latest_stats.chunk_tries);
         xQueueSend(free_slots, &b.slot, portMAX_DELAY);
         if (!acked) {
+            Serial.printf("[net] chunk %lu not accepted after %lu tries\n", (unsigned long)latest_stats.chunks,
+                          (unsigned long)latest_stats.chunk_tries);
             ok = false;
             mode = M_CHECKING;
         } else {
             latest_stats.chunks += 1;
-            bytes += b.bytes;
+            bytes += b.bytes * 2;  // the nest counts the 16-bit audio it rebuilds
         }
     }
 
     const bool too_short = !rec_pool_hit && last_held_ms < doll_tuning::min_record_ms;
     if (saw_dark || rec_cancel || latest_stats.chunks == 0 || too_short || !ok) {
-        doll_parts::tell_nest("POST", route::cancel, "&attempt=" + String(cur_attempt), ans, nullptr, 0, 2000);
+        doll_parts::tell_nest("POST", route::cancel, "&attempt=" + String(attempt), ans, nullptr, 0, 2000);
         if (saw_dark) {
             post_evt(EVT_DARK_ON);
         }
@@ -289,13 +345,15 @@ void upload_reading(uint32_t& last_presence_ms) {
         return;
     }
 
-    const String fin_q = "&attempt=" + String(cur_attempt) + "&chunks=" + String(latest_stats.chunks) +
+    const String fin_q = "&attempt=" + String(attempt) + "&chunks=" + String(latest_stats.chunks) +
                          "&bytes=" + String(bytes);
     const int fin = doll_parts::tell_nest("POST", route::finish, fin_q, ans);
     const uint32_t fin_ms = millis();
     latest_stats.finish_ms = fin_ms - last_release_ms;
     if (fin == 200) {
-        doll_parts::poll_attempt(cur_attempt, latest_reply);
+        doll_parts::poll_attempt(attempt, latest_reply);
+    } else {
+        Serial.printf("[net] finish not accepted: %d %s\n", fin, ans.c_str());
     }
     latest_stats.grade_ms = millis() - fin_ms;
     post_evt(EVT_GRADE);
@@ -361,6 +419,7 @@ void net_task(void*) {
             String ans;
             if (job.kind == NET_START) {
                 upload_reading(last_presence_ms);
+                reclaim_pool();
             } else if (job.kind == NET_PRESENCE) {
                 do_presence();
             } else if (job.kind == NET_HELP) {
@@ -492,10 +551,12 @@ void control_task(void*) {
                     cur_attempt += 1;
                     cur_passage = knob.page;
                     cur_fsr = doll_parts::read_adc(doll_pins::fsr);
-                    help_polling = rec_cancel = false;
+                    help_polling = rec_cancel = rec_pool_hit = false;  // a stale pool flag ended the next recording at once
                     rec_ms = now;
                     timer_ms = 0;
+                    xSemaphoreTake(pool_lock, portMAX_DELAY);  // not while the pool is being checked
                     mode = M_RECORDING;
+                    xSemaphoreGive(pool_lock);
                     send_net(NET_START);
                 }
             } else if (mode == M_RECORDING) {
@@ -692,13 +753,14 @@ void setup() {
     oled::begin(doll_pins::oled_sda, doll_pins::oled_scl);
     doll_parts::audio_init();
 
-    Serial.printf("[boot] doll %d | pool %dx8kB | mic=%d spk=%d fs=%d rfid=%d oled=%d | key=%u chars\n",
-                  LUMPI_NODE_ID, pool_blocks, doll_parts::mic_ok, doll_parts::speaker_ok, doll_parts::fs_ok,
+    Serial.printf("[boot] doll %d | pool %dx8kB | mic=%d spk=%d phrases=%d rfid=%d oled=%d | key=%u chars\n",
+                  LUMPI_NODE_ID, pool_blocks, doll_parts::mic_ok, doll_parts::speaker_ok, doll_parts::phrases_found,
                   doll_parts::rfid_ok, oled::ok, static_cast<unsigned>(strlen(LUMPI_LAN_KEY)));
     doll_parts::csv_boot();
     lumpi_net::begin();
 
     doll_parts::button_queue = xQueueCreate(16, sizeof(doll_parts::ButtonEdge));
+    pool_lock = xSemaphoreCreateMutex();
     free_slots = xQueueCreate(pool_blocks, sizeof(int));
     audio_queue = xQueueCreate(pool_blocks + 2, sizeof(doll_parts::AudioBlock));
     net_queue = xQueueCreate(8, sizeof(NetJob));

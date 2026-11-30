@@ -13,7 +13,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # so Vercel finds _plumbing.py next to this file
-from _plumbing import Handler, ask_ai, db_get, db_insert, load_book, load_clip, send_discord  # noqa: E402
+from _plumbing import Handler, ask_ai, db_get, db_insert, keep_recording, load_book, load_clip, send_discord  # noqa: E402
 
 DASHBOARD_URL = "https://lumpi.vercel.app/"
 HELP_ALERT_MAX_AGE_S = 300  # a help call older than 5 minutes is history, not an alert
@@ -61,6 +61,7 @@ def assess(node, attempt, page, uid, audio):
     """Returns the nest's answer, one record per line. Line 1 is "code,word": 1 all good,
     2 practise page word number `word`, 3 nothing heard (4 = try again, sent by _plumbing.py if
     anything fails). For codes 1 and 2 the lines of reply_lines() follow."""
+    keep_recording(uid, node, attempt, audio)      # a copy to listen to, even if grading fails below
     book = load_book(uid)
     words = book["passages"][str(page)]["words"]  # [{"word": "three", "ipa": "θ ɹ iː"}, ...]
     heard = ask_ai(audio)                          # the sounds the AI heard, e.g. ["θ", "ɹ", "iː"]

@@ -14,7 +14,7 @@
 //   passage  the page being read: 1 to 999
 //   uid      the book's RFID tag ID, uppercase hex, 8-20 characters, like 04A1B2C3
 //   fsr      the pressure mat's raw reading; higher = heavier
-//   chunk    one piece of a recording, up to 8192 bytes = 256 ms of audio
+//   chunk    one piece of a recording, up to 8192 mu-law bytes = 512 ms of audio (mulaw.h)
 //   command  what the doll acts out: 1 well done, 2 practise a word, 3 read closer, 4 try again,
 //            5 too noisy, 6 too dark, 7 teacher told (the doll's own), 8 teacher coming
 //   outbox   dashboard events waiting in flash until the cloud has them
@@ -33,6 +33,7 @@
 #include <WiFiClientSecure.h>
 #include <esp_task_wdt.h>
 
+#include "mulaw.h"
 #include "dashboard_event.h"
 #include "lumpi_net.h"
 #include "messages.h"
@@ -80,8 +81,10 @@ struct Doll {
     uint32_t graded_ms = 0;
     uint32_t last_noise_event_ms = 0;
     String reply = "";         // the /v1/attempt answer, kept until this doll's next start
-    uint32_t clip_words[nest_parts::clips_per_doll] = {};  // page word of each clip file slot
+    uint32_t clip_words[nest_parts::clips_per_doll] = {};   // page word of each clip slot
+    uint32_t clip_length[nest_parts::clips_per_doll] = {};  // bytes stored in each clip slot
     int clip_count = 0;
+    int voice_peak = 0;        // loudest sample of the current recording: is the mic hearing anything?
     ReadingStats stats;
 };
 
@@ -104,7 +107,10 @@ volatile bool room_is_dark = false;
 volatile float room_lux = NAN;
 volatile float room_distance_cm = NAN;
 
-File recording[max_dolls];      // each doll's recording file, used by the http task only
+static_assert(max_dolls == 2, "one recording area per doll below");
+nest_parts::FlashSlot recording[max_dolls] = {  // each doll's recording area, written by the http task only
+    {nest_parts::recording_offset(1), nest_parts::recording_area},
+    {nest_parts::recording_offset(2), nest_parts::recording_area}};
 WiFiServer server(80);
 tiny_http::Request request;     // the doll message being answered (http task only)
 
@@ -161,7 +167,8 @@ void keep_event(const std::string& json) {
 struct Reply {
     int code;
     String text;
-    String clip_file = "";  // set = send this WAV file instead of text
+    int clip_slot = -1;        // >= 0: send this stored word clip (WAV) instead of text
+    uint32_t clip_length = 0;
 };
 Reply ok(const String& text) { return {200, text}; }
 Reply refuse(const String& reason) { return {409, reason}; }
@@ -169,13 +176,10 @@ Reply refuse(const String& reason) { return {409, reason}; }
 long number(const char* name) { return tiny_http::number_arg(request, name); }  // -1 = missing
 String text(const char* name) { return tiny_http::text_arg(request, name); }    // "" = missing
 
-// A new, empty recording file. The old one is removed first: flash has room for only two
-// recordings at once, and "w" alone would keep the old blocks until the new file closes.
+// A new, empty recording: the doll's area is written again from its start.
 bool open_recording(int node) {
-    recording[node - 1].close();
-    LittleFS.remove(nest_parts::recording_path(node));
-    recording[node - 1] = LittleFS.open(nest_parts::recording_path(node), "w");
-    return bool(recording[node - 1]);
+    recording[node - 1] = nest_parts::FlashSlot(nest_parts::recording_offset(node), nest_parts::recording_area);
+    return nest_parts::rec_partition() != nullptr;
 }
 
 Reply on_start(int node) {
@@ -201,6 +205,7 @@ Reply on_start(int node) {
         d.help.on_start();
         d.reply = "";
         d.clip_count = 0;
+        d.voice_peak = 0;
         d.stats = ReadingStats();
     }
     unlock_dolls();
@@ -214,20 +219,37 @@ Reply on_start(int node) {
         lock_dolls();
         doll(node).session.cancel();
         unlock_dolls();
-        return refuse("the nest cannot write its flash: reading cancelled");
+        return refuse("the nest has no \"rec\" flash partition: upload the nest again");
     }
     keep_event(dashboard_event::start(next_stamp(), node, uid.c_str(), passage, attempt, fsr));
     return ok("ok");
 }
 
+// The doll sends mu-law (1 byte per sample, mulaw.h); the nest rebuilds 16-bit audio here, so the
+// flash, the cloud and the AI see exactly what they saw before. http task only.
+int16_t pcm[tiny_http::max_body];
+size_t pcm_bytes = 0;
+
+void decode_chunk() {
+    for (size_t i = 0; i < request.body_length; ++i) {
+        pcm[i] = mulaw::decode(request.body[i]);
+    }
+    pcm_bytes = request.body_length * 2;
+}
+
 // Written to flash BEFORE the ACK, so an ACKed chunk is never lost.
 bool write_chunk(int node) {
     const uint32_t started_ms = millis();
-    const size_t written = recording[node - 1].write(request.body, request.body_length);
+    const size_t written = recording[node - 1].write(reinterpret_cast<const uint8_t*>(pcm), pcm_bytes);
+    int peak = 0;
+    for (size_t i = 0; i < pcm_bytes / 2; ++i) {
+        peak = max(peak, abs(int(pcm[i])));
+    }
     lock_dolls();
+    doll(node).voice_peak = max(doll(node).voice_peak, peak);
     doll(node).stats.flash_ms += millis() - started_ms;
     unlock_dolls();
-    return written == request.body_length;
+    return written == pcm_bytes;  // on false, recording[node - 1].error says why
 }
 
 Reply on_chunk(int node) {
@@ -237,7 +259,8 @@ Reply on_chunk(int node) {
     }
     lock_dolls();
     Doll& d = doll(node);
-    const ChunkResult result = d.session.add_chunk(node, attempt, index, request.body_length, millis());
+    decode_chunk();
+    const ChunkResult result = d.session.add_chunk(node, attempt, index, pcm_bytes, millis());
     if (result == ChunkResult::already_had_it) {
         d.stats.resent += 1;
     }
@@ -252,7 +275,10 @@ Reply on_chunk(int node) {
         lock_dolls();
         doll(node).session.cancel();
         unlock_dolls();
-        return refuse("the nest's flash is full: reading cancelled");
+        const String why = recording[node - 1].error;
+        Serial.printf("  doll %d  FLASH      chunk %ld not stored: %s\n", node, index, why.c_str());
+        Serial.printf("CSV,flash_fail,%d,%ld,%s\n", node, index, why.c_str());
+        return refuse("the nest could not store the audio (" + why + "): reading cancelled");
     }
     return ok(String(index));
 }
@@ -270,7 +296,6 @@ Reply on_finish(int node) {
     if (!finished) {
         return refuse("finish refused: unknown attempt, not recording, or totals differ (the nest has " + counts + ")");
     }
-    recording[node - 1].close();  // flushes the last chunk to flash
     const GradeJob job = {node, uint32_t(attempt)};
     xQueueSend(grade_queue, &job, 0);
     return ok("assessing");
@@ -294,10 +319,12 @@ Reply on_word_clip(int node) {
     lock_dolls();
     Doll& d = doll(node);
     int slot = -1;
+    uint32_t length = 0;
     if (d.session.owned_by(node, number("attempt")) && d.session.state == State::result) {
         for (int i = 0; i < d.clip_count; ++i) {
             if (long(d.clip_words[i]) == word) {
                 slot = i;
+                length = d.clip_length[i];
             }
         }
     }
@@ -305,7 +332,7 @@ Reply on_word_clip(int node) {
     if (slot < 0) {
         return refuse("no clip for that word");
     }
-    return {200, "", nest_parts::clip_path(node, slot)};
+    return {200, "clip " + String(slot) + ", " + String(length) + " bytes", slot, length};
 }
 
 Reply on_cancel(int node) {
@@ -451,7 +478,7 @@ void log_request(const Reply& reply) {
     if (reply.code == 200 && routine) {
         return;
     }
-    const String shown = reply.clip_file.isEmpty() ? reply.text.substring(0, reply.text.indexOf('\n')) : reply.clip_file;
+    const String shown = reply.text.substring(0, reply.text.indexOf('\n'));
     Serial.printf("  doll %s  %-9s  %-44s -> %d %s\n", text("node").c_str(), path.substring(path.lastIndexOf('/') + 1).c_str(),
                   request.query.c_str(), reply.code, shown.c_str());
 }
@@ -461,15 +488,25 @@ void answer_one_request() {
     if (!client) {
         return;
     }
+    const uint32_t t0 = millis();
     if (tiny_http::read_request(client, request)) {
+        const uint32_t read_ms = millis() - t0;
         Reply reply = answer();
-        if (reply.clip_file.isEmpty()) {
+        if (reply.clip_slot < 0) {
             tiny_http::reply(client, reply.code, reply.text);
-        } else if (!nest_parts::reply_file(client, reply.clip_file, "audio/wav")) {
-            reply = refuse("clip file missing from flash");
+        } else if (!nest_parts::reply_clip(client, text("node").toInt(), reply.clip_slot, reply.clip_length)) {
+            reply = refuse("clip missing from flash");
             tiny_http::reply(client, reply.code, reply.text);
         }
         log_request(reply);
+        const uint32_t total_ms = millis() - t0;
+        if (total_ms > 800) {  // the doll waits 1.5-5 s: a slow nest shows here, a slow network does not
+            Serial.printf("  nest    SLOW       %s took %lu ms (reading the request %lu ms)\n", request.path.c_str(),
+                          (unsigned long)total_ms, (unsigned long)read_ms);
+        }
+    } else if (millis() - t0 > 800) {
+        Serial.printf("  nest    SLOW       a request never arrived whole (%lu ms): Wi-Fi losing packets?\n",
+                      (unsigned long)(millis() - t0));
     }
     client.stop();
 }
@@ -490,6 +527,7 @@ struct Reading {
     String uid;
     uint32_t passage, bytes, chunks;
     ReadingStats stats;
+    int voice_peak;
 };
 
 // Still waiting for its grade? (The doll may have cancelled, or the 45 s limit passed.)
@@ -498,7 +536,7 @@ bool claim_reading(const GradeJob& job, Reading& reading) {
     Doll& d = doll(job.node);
     const bool waiting = d.session.state == State::assessing && d.session.owned_by(job.node, job.attempt);
     if (waiting) {
-        reading = {d.uid, d.session.passage, d.session.bytes, d.session.chunks, d.stats};
+        reading = {d.uid, d.session.passage, d.session.bytes, d.session.chunks, d.stats, d.voice_peak};
         uploading_node = job.node;
     }
     unlock_dolls();
@@ -507,29 +545,34 @@ bool claim_reading(const GradeJob& job, Reading& reading) {
 
 // Streams the recording file straight from flash to the AI: the audio never sits in RAM.
 int send_recording(const GradeJob& job, const Reading& reading, String& cloud_reply) {
-    File file = LittleFS.open(nest_parts::recording_path(job.node), "r");
-    if (!file || file.size() != reading.bytes) {
-        cloud_reply = "recording file missing or the wrong size";
+    nest_parts::FlashSlot file(nest_parts::recording_offset(job.node), nest_parts::recording_area, reading.bytes);
+    if (reading.bytes == 0) {
+        cloud_reply = "empty recording";
         return -1;
     }
     const String url = String(LUMPI_ADAPTER_URL) + cloud_route::assess + "?node=" + job.node + "&attempt=" +
                        job.attempt + "&passage=" + reading.passage + "&uid=" + reading.uid;
     const int code = lumpi_net::request("POST", url, file, reading.bytes, "application/octet-stream", cloud_reply,
                                         cloud_wait_ms);
-    file.close();
+    if (!file.error.isEmpty()) {
+        cloud_reply = "flash " + file.error;
+        return -1;
+    }
     return code;
 }
 
 // For a word to practise: fetch up to 3 word clips into flash BEFORE the doll hears the grade.
-int fetch_clips(int node, const String& cloud_reply, uint32_t worst_word, uint32_t held[]) {
+int fetch_clips(int node, const String& cloud_reply, uint32_t worst_word, uint32_t held[], uint32_t held_len[]) {
     nest_logic::ClipToFetch wanted[nest_logic::max_clips];
     const int count = nest_logic::clips_to_fetch(cloud_reply.c_str(), worst_word, wanted);
     int held_count = 0;
     for (int i = 0; i < count; ++i) {
         esp_task_wdt_reset();
         const String url = String(LUMPI_ADAPTER_URL) + wanted[i].path.c_str();
-        if (nest_parts::download_clip(url, nest_parts::clip_path(node, held_count), clip_wait_ms)) {
+        const uint32_t length = nest_parts::download_clip(url, node, held_count, clip_wait_ms);
+        if (length > 0) {
             held[held_count] = wanted[i].word;
+            held_len[held_count] = length;
             held_count += 1;
         } else {
             Serial.printf("  doll %d  clip       word %u not fetched: the doll shows it on the OLED only\n", node,
@@ -540,7 +583,7 @@ int fetch_clips(int node, const String& cloud_reply, uint32_t worst_word, uint32
 }
 
 void publish_result(const GradeJob& job, uint32_t command, uint32_t worst_word, const std::string& reply,
-                    const uint32_t held[], int held_count) {
+                    const uint32_t held[], const uint32_t held_len[], int held_count) {
     lock_dolls();
     Doll& d = doll(job.node);
     const bool landed = d.session.got_result(job.node, job.attempt, command, worst_word);
@@ -550,6 +593,7 @@ void publish_result(const GradeJob& job, uint32_t command, uint32_t worst_word, 
         d.clip_count = held_count;
         for (int i = 0; i < held_count; ++i) {
             d.clip_words[i] = held[i];
+            d.clip_length[i] = held_len[i];
         }
     }
     uploading_node = 0;
@@ -581,14 +625,18 @@ void grade(const GradeJob& job) {
     const uint32_t ai_code = ai.ok ? ai.code : uint32_t(uncertain);
     const uint32_t command = decide_command(ai_code, room_is_dark);  // a dark room overrides any grade
 
-    uint32_t held[nest_logic::max_clips];
-    const int held_count = command == retry_word ? fetch_clips(job.node, cloud_reply, ai.worst_word, held) : 0;
+    uint32_t held[nest_logic::max_clips], held_len[nest_logic::max_clips] = {};
+    const int held_count =
+        command == retry_word ? fetch_clips(job.node, cloud_reply, ai.worst_word, held, held_len) : 0;
     const std::string reply = nest_logic::doll_reply(cloud_reply.c_str(), command, ai.worst_word, held, held_count);
-    publish_result(job, command, ai.worst_word, reply, held, held_count);
-    LittleFS.remove(nest_parts::recording_path(job.node));  // graded: free its flash for the other doll
+    publish_result(job, command, ai.worst_word, reply, held, held_len, held_count);
 
     Serial.printf("  doll %d  GRADE      command %u, word %u, %d clips (cloud %u ms)\n", job.node, unsigned(command),
                   unsigned(ai.worst_word), held_count, unsigned(cloud_ms));
+    // ponytail: rough guide, not measured on this mic yet. Speech close to the doll should peak in the thousands.
+    Serial.printf("  doll %d  VOICE      %.1f s of audio, loudest sample %d of 32767%s\n", job.node,
+                  reading.bytes / 32000.0f, reading.voice_peak,
+                  reading.voice_peak < 500 ? ": almost silent, check the mic wiring or speak closer" : "");
     Serial.printf("CSV,reading,%d,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u,%d,%u\n", job.node, unsigned(job.attempt),
                   unsigned(reading.bytes), unsigned(reading.chunks), unsigned(reading.stats.resent),
                   unsigned(reading.stats.refused), unsigned(queue_wait_ms), unsigned(cloud_ms), http_code,
@@ -788,6 +836,7 @@ void say_address_once() {
     if (!said && lumpi_net::connected()) {
         said = true;
         monitor::item("Nest address", "http://%s  <- LUMPI_GATEWAY_URL for the dolls", WiFi.localIP().toString().c_str());
+        monitor::item("Wi-Fi power saving", "%s (must be off, or dolls' messages crawl in)", lumpi_net::force_awake());
         monitor::section("MESSAGES (who, message, raw query -> answer)");
     }
 }
@@ -918,8 +967,14 @@ void start_storage() {
         stop_here("flash file system", "LittleFS did not start: check board_build.partitions in platformio.ini");
     }
     nest_parts::outbox_find(outbox);
-    monitor::item("Free flash", "%u KB (2 recordings + 6 clips need 920 KB)", unsigned(nest_parts::free_kb()));
-    monitor::item("Flash write speed", "%u KB/s (2 dolls need 64 KB/s)", unsigned(nest_parts::flash_write_kb_per_s()));
+    monitor::item("Outbox flash free", "%u KB (LittleFS, dashboard events only)", unsigned(nest_parts::free_kb()));
+    uint32_t kb_per_s = 0;
+    const String flash_fault = nest_parts::flash_self_test(kb_per_s);
+    if (!flash_fault.isEmpty()) {
+        stop_here("recording flash", flash_fault.c_str());
+    }
+    monitor::item("Recording flash", "OK: 64 KB written and read back, %u KB/s (2 dolls need 64 KB/s)",
+                  unsigned(kb_per_s));
     monitor::item("Outbox", "%u batches waiting from before", unsigned(outbox.count()));
     monitor::item("Largest free RAM block", "%u bytes (TLS needs about 45000)",
                   unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));

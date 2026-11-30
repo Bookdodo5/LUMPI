@@ -56,7 +56,7 @@ class AddBookTest(unittest.TestCase):
         book = _plumbing.load_book("04A1B2C3")
         self.assertEqual(sorted(book["passages"]), ["1", "2", "3"])
         self.assertEqual(book["passages"]["1"]["words"][1], {"word": "cat", "ipa": "c a t"})
-        self.assertEqual(lumpi.book("04A1B2C3"), "Cats")  # the cloud reads the stored book
+        self.assertEqual(lumpi.book("04A1B2C3"), "Cats,3")  # the cloud reads the stored book: "title,pages"
 
     def test_split_words(self):
         self.assertEqual(add_book.split_words(1, "Don’t stop, well-known cat!"), ["don't", "stop", "well", "known", "cat"])

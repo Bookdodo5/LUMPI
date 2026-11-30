@@ -1,7 +1,8 @@
 #pragma once
 // THE NEST'S PLUMBING. nest.cpp (the story) calls these by plain names.
 //
-//   1. Flash storage   recordings /rec/<node>.pcm, word clips /clip/<node>-<slot>.wav, outbox /out/<n>.txt
+//   1. Flash storage   recordings + word clips: fixed areas of the "rec" partition (no file system);
+//                      outbox /out/<n>.txt on LittleFS
 //   2. Outbox          dashboard events wait here (they survive Wi-Fi, cloud and power loss)
 //   3. Cloud calls     download a word clip into flash
 //   4. Doll replies    send a file (a WAV clip) to a doll
@@ -11,6 +12,7 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <WiFi.h>
+#include <esp_partition.h>
 #include <esp_system.h>
 
 #include "lumpi_net.h"
@@ -21,46 +23,162 @@
 namespace nest_parts {
 
 // ---- 1. Flash storage ----------------------------------------------------------------------
+// Recordings and word clips do NOT use the file system. On 2026-11-30 LittleFS refused 8 KB
+// recording writes on a nest with 1184 KB free, and crashed inside its own read code on the doll.
+// Here each recording and clip owns a fixed area of the "rec" partition (partitions.csv), used
+// like a tape: erase a 4 KB sector just before writing into it, write, read it straight back to
+// check. Every failure says exactly which step failed, where, and the ESP-IDF error name.
 
 constexpr int clips_per_doll = 3;
-constexpr size_t max_clip_bytes = 48000;  // 1.5 s of 16 kHz 16-bit audio: one word is shorter
+constexpr size_t max_clip_bytes = 48000;   // 1.5 s of 16 kHz 16-bit audio: one word is shorter
+constexpr uint32_t sector = 4096;          // smallest erasable piece of flash
+constexpr uint32_t recording_area = 0x50000;  // 320 KB per doll: Session::max_bytes (320000) fits
+constexpr uint32_t clip_area = 0xC000;        // 48 KB per clip slot
 
-// Mounts the flash file system. A brand-new board has none yet, so it is made once (formatted).
+inline uint32_t recording_offset(int node) { return uint32_t(node - 1) * recording_area; }
+inline uint32_t clip_offset(int node, int slot) {
+    return 2 * recording_area + uint32_t((node - 1) * clips_per_doll + slot) * clip_area;
+}
+
+inline const esp_partition_t* rec_partition() {
+    static const esp_partition_t* part =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, esp_partition_subtype_t(0x40), "rec");
+    return part;
+}
+
+// One area used like a file: write() appends, then read it back as a Stream (for uploads).
+class FlashSlot : public Stream {
+public:
+    String error;  // "" = fine; else what failed, e.g. "erase at 0x51000: ESP_ERR_FLASH_OP_TIMEOUT"
+
+    FlashSlot(uint32_t offset, uint32_t capacity, uint32_t length = 0)
+        : offset_(offset), capacity_(capacity), length_(length) {}
+
+    uint32_t length() const { return length_; }
+
+    size_t write(const uint8_t* data, size_t n) override {
+        const esp_partition_t* part = rec_partition();
+        if (!part) {
+            return fail("no \"rec\" partition: upload this env again (it writes partitions.csv)");
+        }
+        if (length_ + n > capacity_) {
+            return fail("area full at " + String(length_) + " bytes");
+        }
+        while (erased_to_ < length_ + n) {  // erase each sector just before the first write into it
+            const esp_err_t e = esp_partition_erase_range(part, offset_ + erased_to_, sector);
+            if (e != ESP_OK) {
+                return fail("erase at 0x" + String(offset_ + erased_to_, HEX) + ": " + esp_err_to_name(e));
+            }
+            erased_to_ += sector;
+        }
+        esp_err_t e = esp_partition_write(part, offset_ + length_, data, n);
+        if (e != ESP_OK) {
+            return fail("write at 0x" + String(offset_ + length_, HEX) + ": " + esp_err_to_name(e));
+        }
+        uint8_t back[256];  // read it straight back: a weak power supply shows up here, not at the AI
+        for (size_t done = 0; done < n; done += sizeof(back)) {
+            const size_t k = min(sizeof(back), n - done);
+            e = esp_partition_read(part, offset_ + length_ + done, back, k);
+            if (e != ESP_OK || memcmp(back, data + done, k) != 0) {
+                return fail("read-back differs at 0x" + String(offset_ + length_ + done, HEX) +
+                            (e != ESP_OK ? String(": ") + esp_err_to_name(e) : String(" (flash or power fault)")));
+            }
+        }
+        length_ += n;
+        return n;
+    }
+    size_t write(uint8_t c) override { return write(&c, 1); }
+
+    int available() override { return int(length_ - read_at_); }
+    size_t readBytes(char* buffer, size_t n) override {
+        n = min<size_t>(n, length_ - read_at_);
+        const esp_partition_t* part = rec_partition();
+        if (n == 0 || !part) {
+            return 0;
+        }
+        const esp_err_t e = esp_partition_read(part, offset_ + read_at_, buffer, n);
+        if (e != ESP_OK) {
+            fail("read at 0x" + String(offset_ + read_at_, HEX) + ": " + esp_err_to_name(e));
+            return 0;
+        }
+        read_at_ += n;
+        return n;
+    }
+    int read() override {
+        char c;
+        return readBytes(&c, 1) == 1 ? uint8_t(c) : -1;
+    }
+    int peek() override {
+        char c;
+        const esp_partition_t* part = rec_partition();
+        return (read_at_ < length_ && part && esp_partition_read(part, offset_ + read_at_, &c, 1) == ESP_OK)
+                   ? uint8_t(c) : -1;
+    }
+    void flush() override {}
+
+private:
+    uint32_t offset_, capacity_, length_, erased_to_ = 0, read_at_ = 0;
+    size_t fail(const String& why) {
+        error = why;
+        return 0;
+    }
+};
+
+// Mounts the file system for the outbox. A brand-new board has none yet, so it is made once.
 inline bool begin_storage() {
     const bool format_if_missing = true;
     if (!LittleFS.begin(format_if_missing)) {
         return false;
     }
-    LittleFS.mkdir("/rec");
-    LittleFS.mkdir("/clip");
     LittleFS.mkdir("/out");
+    // Recordings and clips left by the old firmware: free their blocks for the outbox (once:
+    // the folders go too). Listed, not guessed, so no "does not exist" lines on the monitor.
+    File root = LittleFS.open("/");
+    String old_folders[2];
+    int n = 0;
+    for (File f = root.openNextFile(); f && n < 2; f = root.openNextFile()) {
+        const String name = f.name();
+        if (f.isDirectory() && (name == "rec" || name == "clip")) {
+            old_folders[n++] = "/" + name;
+        }
+    }
+    root.close();
+    for (int k = 0; k < n; ++k) {
+        const String& folder = old_folders[k];
+        File dir = LittleFS.open(folder);
+        for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+            const String path = folder + "/" + f.name();
+            f.close();
+            LittleFS.remove(path);
+        }
+        dir.close();
+        LittleFS.rmdir(folder);
+    }
     return true;
-}
-
-inline String recording_path(int node) {
-    return "/rec/" + String(node) + ".pcm";
-}
-
-inline String clip_path(int node, int slot) {
-    return "/clip/" + String(node) + "-" + String(slot) + ".wav";
 }
 
 inline uint32_t free_kb() {
     return (LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024;
 }
 
-// The proposal's risk: is flash fast enough for two dolls (2 x 32 KB/s)? Writes 64 KB and times it.
-inline uint32_t flash_write_kb_per_s() {
-    static uint8_t block[4096];
-    File test = LittleFS.open("/speed.tmp", "w");
-    const uint32_t started_ms = millis();
-    for (int i = 0; i < 16; ++i) {
-        test.write(block, sizeof(block));
+// Boot check of the recording flash, under the same rules as a real reading: 64 KB in 8 KB
+// pieces into doll 2's area, each read back. "" = fine; else the exact failure. Also the speed.
+inline String flash_self_test(uint32_t& kb_per_s) {
+    static uint8_t piece[8192];
+    for (size_t i = 0; i < sizeof(piece); ++i) {
+        piece[i] = uint8_t(i * 7 + 3);  // not all zeros: a stuck bit would hide in zeros
     }
-    test.close();
-    const uint32_t took_ms = millis() - started_ms;
-    LittleFS.remove("/speed.tmp");
-    return took_ms == 0 ? 0 : 64 * 1000 / took_ms;
+    FlashSlot test(recording_offset(2), recording_area);
+    const uint32_t started_ms = millis();
+    for (int i = 0; i < 8; ++i) {
+        if (test.write(piece, sizeof(piece)) != sizeof(piece)) {
+            kb_per_s = 0;
+            return test.error;
+        }
+    }
+    const uint32_t took_ms = max<uint32_t>(1, millis() - started_ms);
+    kb_per_s = 64 * 1000 / took_ms;
+    return "";
 }
 
 // ---- 2. Outbox: one file per batch of events, one JSON event per line --------------------
@@ -125,47 +243,48 @@ inline void outbox_remove_oldest(Outbox& outbox) {
 
 // ---- 3. Cloud calls ------------------------------------------------------------------------
 
-// GETs one word clip from the cloud into a flash file. false = not 200, too big, or cut short.
-inline bool download_clip(const String& url, const String& path, uint32_t timeout_ms) {
+// GETs one word clip from the cloud into its flash area. Returns its length; 0 = not saved.
+inline uint32_t download_clip(const String& url, int node, int slot, uint32_t timeout_ms) {
     static WiFiClient plain;
     static WiFiClientSecure secure;
     HTTPClient http;
     if (!lumpi_net::open(http, plain, secure, url, nullptr, timeout_ms)) {
-        return false;
+        return 0;
     }
     const int code = http.GET();
     const int size = http.getSize();
+    FlashSlot clip(clip_offset(node, slot), clip_area);
     bool saved = false;
     if (code == 200 && size > 44 && size <= int(max_clip_bytes)) {
-        LittleFS.remove(path);  // free the old clip's blocks first (flash is tight)
-        File file = LittleFS.open(path, "w");
-        saved = file && http.writeToStream(&file) == size;
-        file.close();
+        saved = http.writeToStream(&clip) == size && clip.length() == uint32_t(size);
     }
     secure.stop();  // we hang up: see lumpi_net::open()
     http.end();
     if (!saved) {
-        Serial.printf("  nest    clip       not saved: cloud answered %d, %d bytes (limit %u)\n", code, size,
-                      unsigned(max_clip_bytes));
+        Serial.printf("  nest    clip       not saved: cloud answered %d, %d bytes (limit %u) %s\n", code, size,
+                      unsigned(max_clip_bytes), clip.error.c_str());
     }
-    return saved;
+    return saved ? clip.length() : 0;
 }
 
 // ---- 4. Doll replies -----------------------------------------------------------------------
 
-// Sends a whole flash file with its Content-Length (the doll reads the 44-byte WAV header first).
-inline bool reply_file(WiFiClient& client, const String& path, const char* type) {
-    File file = LittleFS.open(path, "r");
-    if (!file) {
+// Sends one stored clip with its Content-Length (the doll reads the 44-byte WAV header first).
+inline bool reply_clip(WiFiClient& client, int node, int slot, uint32_t length) {
+    FlashSlot clip(clip_offset(node, slot), clip_area, length);
+    if (length == 0) {
         return false;
     }
-    tiny_http::reply_head(client, 200, type, file.size());
-    uint8_t piece[1024];
-    while (file.available()) {
-        const size_t got = file.read(piece, sizeof(piece));
-        client.write(piece, got);
+    tiny_http::reply_head(client, 200, "audio/wav", length);
+    char piece[1024];
+    while (clip.available() > 0) {
+        const size_t got = clip.readBytes(piece, sizeof(piece));
+        if (got == 0) {
+            Serial.printf("  nest    clip       %s\n", clip.error.c_str());
+            return true;  // the head is sent: the doll sees a short clip and stops
+        }
+        client.write(reinterpret_cast<uint8_t*>(piece), got);
     }
-    file.close();
     return true;
 }
 

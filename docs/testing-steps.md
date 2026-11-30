@@ -278,8 +278,8 @@ Pass: every binary prints `PASS` / `0 failure(s)`.
 
 Spoken phrases: `data_doll/phrases/*.wav` (already made; remake with `tools/make_phrases.py`).
 Put them on each doll once: select env `doll` (or `doll_2`), then **Platform > Upload Filesystem Image**.
-The doll envs pack `data_doll/`, not `data/`, so the books never fill the doll's flash.
-Pass: the image build log has no `File system is full` / `error adding file` (PlatformIO still says SUCCESS then!), the boot line shows `fs=1`, and every command in 9.6 speaks in full (`[sound] <file>: N of N bytes`).
+The doll envs pack `data_doll/` as one raw block (no file system: `tools/pio_doll_data.py`), so the books never fill the doll's flash.
+Pass: the image build log says `Phrases: 8 WAV files`, the boot line shows `phrases=8`, and every command in 9.6 speaks in full (`[sound] <file>: N of N bytes`). `phrases=0` = the image is missing: upload it again. A `[sound] ... flash read ... failed` line names the exact place and error.
 
 ---
 
@@ -301,8 +301,8 @@ Pass: `0 failure(s)`. It also feeds the nest's reply into the doll's own parser.
 
 | # | Do | Pass when |
 |---|---|---|
-| 10.1 | Upload, open Monitor | `CA set yes`, `Light (LDR) GPIO 35, <n> lux`, `Free flash` over 920 KB, `CSV,boot,0,...`, then `Nest address http://<ip>` |
-| 10.2 | Read `Flash write speed` | 64 KB/s or more. Under 64 = two dolls at once may lose chunks: tell Tanakit |
+| 10.1 | Upload, open Monitor | `CA set yes`, `Light (LDR) GPIO 35, <n> lux`, `Recording flash ... OK`, `CSV,boot,0,...`, then `Nest address http://<ip>` |
+| 10.2 | Read `Recording flash` | `OK: 64 KB written and read back`, 64 KB/s or more. Instead a `FAIL recording flash` line names the failing step (erase, write or read-back) and stops the nest: power the nest from a better USB port/cable and try again |
 | 10.3 | Read `Largest free RAM block` | over 45000 |
 | 10.4 | Wait 60 s | `CSV,beat,0,...` every 60 s; dashboard shows the nest's room data |
 

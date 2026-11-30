@@ -202,7 +202,7 @@ static void two_dolls_never_mix() {
     check(!s[0].start(3, 1, 1, 0), "node 3 -> refused (exactly 2 dolls)");
     check(!s[0].start(1, 1, 0, 0) && !s[0].start(1, 1, 1000, 0), "passage 0 or 1000 -> refused");
     check(s[0].start(1, 1, 999, 0), "passage 999 -> ok");
-    check(s[0].add_chunk(1, 1, 0, 8193, 0) == lumpi::ChunkResult::rejected, "chunk 8193 bytes -> refused");
+    check(s[0].add_chunk(1, 1, 0, 16386, 0) == lumpi::ChunkResult::rejected, "chunk over 16384 bytes -> refused");
     check(s[0].add_chunk(1, 1, 0, 7, 0) == lumpi::ChunkResult::rejected, "odd chunk size -> refused");
     for (uint32_t i = 0; i < 39; ++i) {
         s[0].add_chunk(1, 1, i, 8192, 0);

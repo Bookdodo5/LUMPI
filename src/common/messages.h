@@ -21,7 +21,7 @@ constexpr const char* attempt = "/v1/attempt";     // GET  ?node&attempt -> "pen
 constexpr const char* word_clip = "/v1/word_clip"; // GET  ?node&attempt&word -> 200 audio/wav | 409 no clip
 constexpr const char* cancel = "/v1/cancel";       // POST ?node&attempt -> "cancelled"
 constexpr const char* presence = "/v1/presence";   // POST ?node&present=0|1&fsr&mode=read|quiet -> "ok" | "dark"
-constexpr const char* help = "/v1/help";           // GET  ?node -> "waiting" | "coming" | "dark"
+constexpr const char* help = "/v1/help";           // GET  ?node -> "waiting,desk" | "waiting,away" | "coming"
 constexpr const char* noise = "/v1/noise";         // POST ?node&db&peak -> "ok" | "command,5" | "dark"
 constexpr const char* book = "/v1/book";           // GET  ?node&uid&passage -> "ok,<title>" | "pending" (ask again) | "offline"
 constexpr const char* status = "/v1/status";       // GET  -> JSON (room + every doll)

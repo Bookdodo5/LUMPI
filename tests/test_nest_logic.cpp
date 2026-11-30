@@ -121,23 +121,19 @@ static void doll_reads_nest_reply() {
 static void help_rules() {
     lumpi::HelpState h;
     bool new_call = false;
-    check(std::strcmp(help_reply(h, true, 1000, new_call), "dark") == 0 && !new_call,
-          "help: no call yet + dark -> \"dark\", no help event");
-    check(std::strcmp(help_reply(h, false, 2000, new_call), "waiting") == 0 && new_call,
-          "help: first ask -> \"waiting\" + ONE help event");
-    check(std::strcmp(help_reply(h, false, 5000, new_call), "waiting") == 0 && !new_call,
-          "help: asked again every 3 s -> \"waiting\", no second event");
-    check(std::strcmp(help_reply(h, true, 8000, new_call), "waiting") == 0 && !new_call,
-          "help: room goes dark while waiting -> still \"waiting\" (call already made)");
+    check(std::strcmp(help_reply(h, false, 2000, new_call), "waiting,away") == 0 && new_call,
+          "help: first ask -> \"waiting,away\" + ONE help event");
+    check(std::strcmp(help_reply(h, true, 5000, new_call), "waiting,desk") == 0 && !new_call,
+          "help: asked again with someone at the nest -> \"waiting,desk\", no second event");
     uint32_t waited = 0;
     check(h.ack(12000, waited) && waited == 10, "help: ACK after 10 s -> waited 10");
     check(std::strcmp(help_reply(h, true, 12500, new_call), "coming") == 0 && !new_call,
-          "help: after ACK -> \"coming\", even when dark");
+          "help: after ACK -> \"coming\"");
     check(std::strcmp(help_reply(h, false, 15000, new_call), "coming") == 0 && !new_call,
-          "help: \"coming\" lasts until the next /v1/start");
+          "help: \"coming\" is repeated if the doll missed it");
     h.on_start();
-    check(std::strcmp(help_reply(h, false, 20000, new_call), "waiting") == 0 && new_call,
-          "help: after a new reading, the next ask is a NEW call");
+    check(std::strcmp(help_reply(h, false, 20000, new_call), "waiting,away") == 0 && new_call,
+          "help: after a new STOP hold, the next ask is a NEW call");
     uint32_t unused = 0;
     lumpi::HelpState quiet;
     check(!quiet.ack(1000, unused), "help: ACK with nobody waiting does nothing");

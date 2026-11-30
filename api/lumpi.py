@@ -10,6 +10,7 @@ The web server, passwords, Supabase calls and input checks are in _plumbing.py
 """
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # so Vercel finds _plumbing.py next to this file
@@ -19,6 +20,15 @@ DASHBOARD_URL = "https://lumpi.vercel.app/"
 HELP_ALERT_MAX_AGE_S = 300  # a help call older than 5 minutes is history, not an alert
 READING = ["book_on", "recording", "waiting_ai", "feedback"]  # a doll in these is in a reading session
 PASS_SCORE = 60  # a word passes at 60 or more
+PRACTICE_SCORE = 30  # below this against the practised word, the recording was something else
+# Never practised: natural speech changes their sounds ("a", "of"), and one wrong sound scores near 0.
+SMALL_WORDS = set("a an the of to and or but in on at by for from as is are am was were be been he she it we you i "
+                  "me him her his its our your they them their us that than so if do does has have had can could "
+                  "will would shall should must some".split())
+
+
+def needs_practice(word):
+    return word["score"] < PASS_SCORE and word["word"].lower() not in SMALL_WORDS
 
 
 # ---- 1. The nest sends an event: store it once ------------------------------------------
@@ -57,15 +67,20 @@ def session_start(node, score_time):
 
 # ---- 2. The nest sends a recording: grade it ----------------------------------------------
 
-def assess(node, attempt, page, uid, audio):
+def assess(node, attempt, page, uid, audio, practise=None):
     """Returns the nest's answer, one record per line. Line 1 is "code,word": 1 all good,
     2 practise page word number `word`, 3 nothing heard (4 = try again, sent by _plumbing.py if
     anything fails). For codes 1 and 2 the lines of reply_lines() follow."""
-    keep_recording(uid, node, attempt, audio)      # a copy to listen to, even if grading fails below
-    book = load_book(uid)
-    words = book["passages"][str(page)]["words"]  # [{"word": "three", "ipa": "θ ɹ iː"}, ...]
-    heard = ask_ai(audio)                          # the sounds the AI heard, e.g. ["θ", "ɹ", "iː"]
-    code, worst, total, first, scored = grade(words, heard)
+    # A copy to listen to, saved while the AI works (so the doll does not wait for it), even if grading fails.
+    copy = threading.Thread(target=keep_recording, args=(uid, node, attempt, audio))
+    copy.start()
+    try:
+        book = load_book(uid)
+        words = book["passages"][str(page)]["words"]  # [{"word": "three", "ipa": "θ ɹ iː"}, ...]
+        heard = ask_ai(audio)                          # the sounds the AI heard, e.g. ["θ", "ɹ", "iː"]
+    finally:
+        copy.join()
+    code, worst, total, first, scored = grade(words, heard, practise)
 
     score = {"event_id": f"cloud_ai/{node}-{attempt}-{int(time.time() * 1000)}", "node_id": node,
              "event_type": "score", "recorded_at": int(time.time()), "activity": None,
@@ -92,30 +107,41 @@ def reply_lines(first, total, scored, clip_address):
     lines = [f"S,{first},{len(scored)},{total}"]
     sounds = {}  # sound -> right everywhere so far
     for i, word in enumerate(scored):
-        right = word["score"] >= PASS_SCORE
+        right = not needs_practice(word)
         heard = [p["heard"] or "-" for p in word["phonemes"]] + ["+" + x for x in word["extra"]]
         if i < MAX_WORD_LINES:
             clip = "" if right else f"{clip_address}&word={first + i}"
             lines.append(f"W,{first + i},{'r' if right else 'w'},{word['word']},"
                          f"{' '.join(p['ipa'] for p in word['phonemes'])},{' '.join(heard)},{clip}")
-        for p in word["phonemes"]:
+        for p in word["phonemes"] if word["word"].lower() not in SMALL_WORDS else []:
             sounds[p["ipa"]] = sounds.get(p["ipa"], True) and p["score"] == 100
     return lines + [f"P,{sound},{'r' if right else 'w'}" for sound, right in sounds.items()]
 
 
-def grade(book_words, phones):
-    """Compare the sounds heard with the part of the page that was read.
+def grade(book_words, phones, practise=None):
+    """Compare the sounds heard with the practised word if there is one, else (or when they do not
+    match it at all) with the part of the page that was read.
     Returns (code, worst page word, total score, first page word read, the words read with scores)."""
     words = [(item["word"], norm(item["ipa"].split())) for item in book_words]
     heard = norm(phones)
     if not heard or not words:
         return 3, 0, 0, 0, []
+    # A recording over twice the word's length is a reading of the page, even if the word is in it.
+    if practise is not None and practise < len(words) and len(heard) <= 2 * len(words[practise][1]):
+        one = score_words(words[practise:practise + 1], heard)
+        score = one[0]["score"]
+        if score >= PASS_SCORE:
+            return 1, 0, score, practise, one
+        if score >= PRACTICE_SCORE:  # the same word, not yet right: no limit on tries
+            return 2, practise, score, practise, one
     first, end = words_read(words, heard)
     scored = score_words(words[first:end], heard)
     total = round(sum(word["score"] for word in scored) / len(scored))
-    worst = min(range(len(scored)), key=lambda i: scored[i]["score"])
-    if scored[worst]["score"] >= PASS_SCORE:
+    wrong = [i for i, word in enumerate(scored) if needs_practice(word)]
+    if not wrong:
         return 1, 0, total, first, scored
+    # Lowest score; on a tie, the word with more wrong sounds.
+    worst = min(wrong, key=lambda i: (scored[i]["score"], -sum(p["score"] == 0 for p in scored[i]["phonemes"])))
     return 2, first + worst, total, first, scored
 
 

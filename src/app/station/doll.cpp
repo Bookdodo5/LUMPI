@@ -6,7 +6,7 @@
 //   1. Book on mat + RFID tag -> M_READY; knob turns pages 1..<book pages> (whole turn) (30 s off -> M_IDLE, clears counts).
 //   2. Hold RECORD -> M_RECORDING (streams 8192 B chunks, max 10 s); release -> M_CHECKING -> grade.
 //   3. Command table (1-8) drives OLED (with IPA), arm/tongue (<= 3 s), phrase + word clips.
-//   4. 5 misses in a row -> "Call your teacher? Hold STOP"; 2 s STOP hold calls /v1/help.
+//   4. A 2 s STOP hold calls the teacher at any time (/v1/help); 5 misses in a row also suggest it.
 //   5. Short STOP toggles M_QUIET (noise report every 1 s -> nest may answer command 5).
 //   6. Dark room (nest light sensor) -> M_DARK (blocks everything, cancels any active recording).
 //
@@ -56,6 +56,9 @@ volatile int cur_pages = 20;  // the book's last page (from the cloud); 20 until
 uint32_t cur_attempt = 0, cur_passage = 1, cur_fsr = 0;
 bool book_on = false, want_quiet = false;
 doll_logic::AttemptReply latest_reply;
+char practise_word[24] = "";  // the word to say again, "" = none; it belongs to page practise_page
+uint32_t practise_page = 0;
+volatile int teacher_at = -1;  // while calling: 1 at the nest, 0 away, -1 not known yet
 doll_parts::ReadingStats latest_stats;
 
 void send_net(NetKind k, uint32_t arg = 0, float db = 0) {
@@ -100,18 +103,14 @@ const CmdAction actions[] = {
     {"Your teacher",       "is coming",      "/phrases/teacher_coming.wav"},
 };
 
-constexpr int max_words_acted = 3;  // like the nest's 3 clips: feedback stays short, RECORD soon free
-
 void act_command(const FbJob& job) {
     doll_parts::first_servo_pulse_ms = 0;
     if (job.command == retry_word && latest_reply.words_n > 0) {
-        int acted = 0;
-        for (int i = 0; i < latest_reply.words_n && acted < max_words_acted; ++i) {
+        for (int i = 0; i < latest_reply.words_n; ++i) {
             const doll_logic::WordLine& w = latest_reply.words[i];
-            if (w.right) {
+            if (w.page_index != latest_reply.worst_word) {  // one word at a time: the one to practise
                 continue;
             }
-            acted += 1;
             oled::word_card(w.word, w.ipa, w.heard);
             doll_parts::run_gesture(retry_word);
             doll_parts::play_wav_file(actions[retry_word].wav);
@@ -374,11 +373,12 @@ void net_task(void*) {
     auto do_help = [&]() {
         last_help_ms = millis();
         String ans;
-        if (doll_parts::tell_nest("GET", route::help, "", ans, nullptr, 0, 2000) == 200) {
-            if (ans == "dark") {
-                post_evt(EVT_DARK_ON);
-            } else if (ans == "coming") {
+        const char* fresh = teacher_at < 0 ? "&new=1" : "";  // until the nest has answered this call once
+        if (doll_parts::tell_nest("GET", route::help, fresh, ans, nullptr, 0, 2000) == 200) {
+            if (ans == "coming") {
                 post_evt(EVT_COMING);
+            } else if (ans.startsWith("waiting")) {
+                teacher_at = ans.endsWith("desk") ? 1 : 0;
             }
         }
     };
@@ -488,7 +488,11 @@ void control_task(void*) {
     auto idle_mode = [&]() -> Mode { return want_quiet ? M_QUIET : (book_on ? M_READY : M_IDLE); };
 
     auto draw_mode = [&]() {
-        if (mode == M_DARK) {
+        if (help_polling) {
+            show_screen("Teacher called",
+                        teacher_at < 0 ? "Calling..." : teacher_at ? "Teacher is at desk" : "Teacher is away",
+                        "Please wait");
+        } else if (mode == M_DARK) {
             show_screen("Too dark:", "please turn on", "the light");
         } else if (proposal) {
             show_screen("Call your teacher?", "Hold STOP (2 s)", "or press RECORD");
@@ -508,6 +512,8 @@ void control_task(void*) {
             snprintf(page, sizeof(page), "Page %d", knob.page);
             if (!cur_uid[0]) {
                 show_screen("Book on the mat", "Show its tag", "to the reader");
+            } else if (practise_word[0] && practise_page == uint32_t(knob.page)) {
+                show_screen("Say this word:", practise_word, "Hold RECORD", page);
             } else {
                 show_screen(cur_title[0] ? cur_title : cur_uid, page, "Hold RECORD to read");
             }
@@ -551,7 +557,7 @@ void control_task(void*) {
                     cur_attempt += 1;
                     cur_passage = knob.page;
                     cur_fsr = doll_parts::read_adc(doll_pins::fsr);
-                    help_polling = rec_cancel = rec_pool_hit = false;  // a stale pool flag ended the next recording at once
+                    rec_cancel = rec_pool_hit = false;  // a stale pool flag ended the next recording at once
                     rec_ms = now;
                     timer_ms = 0;
                     xSemaphoreTake(pool_lock, portMAX_DELAY);  // not while the pool is being checked
@@ -564,7 +570,7 @@ void control_task(void*) {
             }
         }
         if (stop_btn.ready(now, lv)) {
-            if (lv == LOW && mode != M_RECORDING && mode != M_DARK) {
+            if (lv == LOW && mode != M_RECORDING) {
                 stop_held = true;
                 stop_fired = false;
                 stop_ms = now;
@@ -582,10 +588,12 @@ void control_task(void*) {
                 }
             }
         }
-        if (stop_held && !stop_fired && proposal && mode != M_DARK && now - stop_ms >= doll_tuning::stop_hold_ms) {
+        // Call the teacher, any time except while recording (the doll's reply would be recorded).
+        if (stop_held && !stop_fired && mode != M_RECORDING && now - stop_ms >= doll_tuning::stop_hold_ms) {
             stop_fired = true;
             proposal = false;
             mistakes.reset_reached();
+            teacher_at = -1;
             help_polling = true;
             send_net(NET_HELP);
             run_cmd(told_teacher);
@@ -648,6 +656,15 @@ void control_task(void*) {
                         latest_stats.wrong_words += 1;
                     }
                 }
+                if (latest_reply.code == accepted) {
+                    practise_word[0] = '\0';
+                }
+                for (int i = 0; latest_reply.code == retry_word && i < latest_reply.words_n; ++i) {
+                    if (latest_reply.words[i].page_index == latest_reply.worst_word) {
+                        doll_logic::store(practise_word, sizeof(practise_word), latest_reply.words[i].word);
+                        practise_page = cur_passage;
+                    }
+                }
                 const bool ask = mistakes.apply(latest_reply, doll_parts::csv_count);
                 run_cmd(latest_reply.code, true);
                 if (ask && mode != M_DARK) {
@@ -671,6 +688,22 @@ void control_task(void*) {
             dark_quiet_since = now;
         } else if (now - dark_quiet_since >= doll_tuning::dark_repeat_ms) {
             run_cmd(too_dark);
+        }
+
+        // Feedback just finished: replace its last card (word card, "Well done") with the current mode's
+        // screen. Without this it stays up, e.g. when the book was lifted while "Checking...".
+        static bool feedback_was_busy = false;
+        if (feedback_pending != 0) {
+            feedback_was_busy = true;
+        } else if (feedback_was_busy) {
+            feedback_was_busy = false;
+            draw_mode();
+        }
+
+        static int shown_teacher = -1;
+        if (help_polling && feedback_pending == 0 && teacher_at != shown_teacher) {
+            shown_teacher = teacher_at;
+            draw_mode();
         }
 
         // Quiet mode: redraw when a new noise level arrives (once a second), not over a warning.
@@ -721,6 +754,7 @@ void control_task(void*) {
             if (doll_parts::read_rfid(seen, sizeof(seen)) && strcmp(seen, cur_uid) != 0) {
                 doll_logic::store(cur_uid, sizeof(cur_uid), seen);
                 cur_title[0] = '\0';
+                practise_word[0] = '\0';
                 cur_pages = 20;  // until the cloud says how many pages this book has
                 knob.page = 1;  // a new book opens at page 1
                 cur_passage = knob.page;

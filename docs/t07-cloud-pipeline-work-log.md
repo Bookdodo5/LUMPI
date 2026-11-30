@@ -325,3 +325,16 @@ Still to do by the owner: new long LUMPI_LAN_KEY on Vercel and in every config/p
 - Cloud keeps a WAV of every recording it is sent, before the AI hears it: Supabase Storage bucket "books",
   recordings/<date>/<time>-doll<n>-a<attempt>-<uid>.wav (`_plumbing.keep_recording`, max 2 s, never blocks grading).
   Tests: tests.test_cloud + tests.test_add_book OK (add_book test updated to "Cats,3"). NOT deployed yet (needs push).
+- 2026-11-30 20:31 (+07) owner asked for an always-warm AI: assess (y1w5ll6hvg8v5d) set workers min 1, max 1 (bills non-stop, catalog $0.288/h for cpu3c 8 vCPU; balance $9.15). SET BACK TO min 0, max 0 WHEN TESTING ENDS (session timer set for 00:31, lost if Claude exits).
+- 2026-11-30 FIRST full hardware success (grades 4,2,1,2, word clips played). Bug: doll stayed on the word card: nothing redrew the screen after feedback, and with the mat reading fsr=0 the book timed out during 'Checking...' so RECORD was ignored. Fix: control_task redraws when feedback ends (doll.cpp); upload doll. Open: fsr=0 with the book on the mat.
+
+## Practice word, teacher call, faster feedback (2026-11-30)
+- Runpod `assess` switched OFF (workers 0/0, balance $9.03). Switch on before testing, off after.
+- Practice: one word at a time. The nest remembers it per page and sends `&practise=N`; the cloud grades it first
+  (>= 60 well done, >= 30 same word again, else or recording over 2x its length: grade the page). Small words
+  ("a", "of" ...) are never practised. A one-word grade is stored as that reading's score.
+- Teacher: STOP 2 s calls at any time; doll shows at desk / away (HC-SR04 < 40 cm) until ACK. Reading on keeps the call.
+- Speed (not yet measured): no dashboard events during a reading, nest opens the TLS line while recording,
+  recording copy saved while the AI works.
+- Tests + 4 builds pass, independent review applied. NOT run on the boards yet.
+- Open: one nest panic reboot (cause unknown); pressure mat reads 0 with the book on it.

@@ -157,6 +157,16 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(read("ð ə k a t s a t ɒ")[:2], (1, 0))
         self.assertEqual(lumpi.grade([], ["a"])[0], 3)  # an empty page
 
+    def test_small_words_and_practice_word(self):
+        page = BOOK["passages"]["1"]["words"]
+        self.assertEqual(lumpi.grade(page, "z z f ɪ ʃ s w ɪ m z".split())[0], 1)  # "the" wrong: never practised
+        again = lumpi.grade(page, "f ɪ ʃ".split(), practise=1)
+        self.assertEqual((again[0], again[3], len(again[4])), (1, 1, 1))  # the word alone, now right: well done
+        self.assertEqual(lumpi.grade(page, "p ɪ s".split(), practise=1)[:2], (2, 1))  # close, not right: same word
+        self.assertEqual(len(lumpi.grade(page, RIGHT, practise=1)[4]), 3)  # a page reading: graded as the page
+        self.assertEqual(len(lumpi.grade(page, "s w ɪ m z".split(), practise=1)[4]), 1)
+        self.assertEqual(lumpi.grade(page, "s w ɪ m z".split(), practise=1)[4][0]["word"], "swims")  # no match
+
     def test_reply_lines(self):
         _, _, total, first, words = lumpi.grade(BOOK["passages"]["1"]["words"], ["ð", "ə", "p", "ɪ", "s", "s", "w", "ɪ", "m", "z"])
         lines = lumpi.reply_lines(first, total, words, "/v1/word_audio?uid=FFFFFFFF&passage=1")
@@ -165,7 +175,7 @@ class CloudTest(unittest.TestCase):
                                      "W,2,r,swims,s w ɪ m z,s w ɪ m z,"])
         self.assertIn("P,f,w", lines)
         self.assertIn("P,ɪ,r", lines)  # right in both words
-        self.assertEqual(len([line for line in lines if line.startswith("P,")]), 9)  # each sound once
+        self.assertEqual(len([line for line in lines if line.startswith("P,")]), 7)  # each sound once; none from "the"
         missed = lumpi.score_words([("cat", ["k", "a", "t"])], ["k", "a", "t", "s"])
         self.assertIn(",k a t,k a t +s,", lumpi.reply_lines(0, 75, missed, "/x")[1])  # extra sound as "+s"
         self.assertIn(",k a t,k - t,", lumpi.reply_lines(0, 67, lumpi.score_words([("cat", ["k", "a", "t"])], ["k", "t"]), "/x")[1])

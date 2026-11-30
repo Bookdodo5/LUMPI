@@ -202,8 +202,7 @@ Reply on_start(int node) {
         d.uid = uid;
         d.fsr = fsr;
         d.book_on = true;
-        d.help.on_start();
-        d.reply = "";
+            d.reply = "";
         d.clip_count = 0;
         d.voice_peak = 0;
         d.stats = ReadingStats();
@@ -368,10 +367,15 @@ Reply on_presence(int node) {
 }
 
 // The teacher call. The first ask is the call; the doll then asks every 3 s until "coming".
+// While waiting, the answer says whether someone stands at the nest (the distance sensor).
 Reply on_help(int node) {
     bool new_call = false;
     lock_dolls();
-    const char* answer = nest_logic::help_reply(doll(node).help, room_is_dark, millis(), new_call);
+    if (number("new") == 1 && doll(node).help.coming) {  // a new STOP hold after an answered call
+        doll(node).help.on_start();
+    }
+    const char* answer = nest_logic::help_reply(doll(node).help,
+                                                       room_distance_cm < room::teacher_margin_cm, millis(), new_call);
     unlock_dolls();
     if (new_call) {
         Serial.printf("  doll %d  HELP       the child calls the teacher: press ACK on the nest\n", node);
@@ -543,6 +547,14 @@ bool claim_reading(const GradeJob& job, Reading& reading) {
     return waiting;
 }
 
+// The word each doll is practising, as the end of the cloud address: "&passage=..&uid=..&practise=<word>".
+// It belongs to one page of one book. Cloud task only.
+String practising[max_dolls + 1];
+
+String page_query(const Reading& reading) {
+    return "&passage=" + String(reading.passage) + "&uid=" + reading.uid;
+}
+
 // Streams the recording file straight from flash to the AI: the audio never sits in RAM.
 int send_recording(const GradeJob& job, const Reading& reading, String& cloud_reply) {
     nest_parts::FlashSlot file(nest_parts::recording_offset(job.node), nest_parts::recording_area, reading.bytes);
@@ -550,10 +562,21 @@ int send_recording(const GradeJob& job, const Reading& reading, String& cloud_re
         cloud_reply = "empty recording";
         return -1;
     }
-    const String url = String(LUMPI_ADAPTER_URL) + cloud_route::assess + "?node=" + job.node + "&attempt=" +
-                       job.attempt + "&passage=" + reading.passage + "&uid=" + reading.uid;
-    const int code = lumpi_net::request("POST", url, file, reading.bytes, "application/octet-stream", cloud_reply,
-                                        cloud_wait_ms);
+    const String page = page_query(reading);
+    String url = String(LUMPI_ADAPTER_URL) + cloud_route::assess + "?node=" + job.node + "&attempt=" +
+                 job.attempt + page;
+    if (practising[job.node].startsWith(page + "&")) {
+        url += practising[job.node].substring(page.length());
+    }
+    const bool reused = lumpi_net::cloud_line().connected();
+    int code = lumpi_net::request("POST", url, file, reading.bytes, "application/octet-stream", cloud_reply,
+                                  cloud_wait_ms);
+    // The line opened ahead of time may have died while idle: send once more on a new one.
+    if (reused && code < 0 && code != HTTPC_ERROR_READ_TIMEOUT && file.error.isEmpty()) {
+        nest_parts::FlashSlot again(nest_parts::recording_offset(job.node), nest_parts::recording_area, reading.bytes);
+        code = lumpi_net::request("POST", url, again, reading.bytes, "application/octet-stream", cloud_reply,
+                                  cloud_wait_ms);
+    }
     if (!file.error.isEmpty()) {
         cloud_reply = "flash " + file.error;
         return -1;
@@ -624,6 +647,11 @@ void grade(const GradeJob& job) {
     }
     const uint32_t ai_code = ai.ok ? ai.code : uint32_t(uncertain);
     const uint32_t command = decide_command(ai_code, room_is_dark);  // a dark room overrides any grade
+    if (command == retry_word) {  // remember the word; "all good" forgets it; a failed grade changes nothing
+        practising[job.node] = page_query(reading) + "&practise=" + ai.worst_word;
+    } else if (command == accepted) {
+        practising[job.node] = "";
+    }
 
     uint32_t held[nest_logic::max_clips], held_len[nest_logic::max_clips] = {};
     const int held_count =
@@ -674,7 +702,9 @@ bool send_event(const String& json, uint32_t tries) {
     return code == 200 || code == 400 || code == 401;
 }
 
-// Oldest batch first. A new recording to grade interrupts it (the batch is sent again whole;
+bool a_reading_in_flight();
+
+// Oldest batch first. A reading (being recorded or waiting for its grade) interrupts it (the batch is sent again whole;
 // the cloud answers "duplicate" for events it already has).
 void send_oldest_events() {
     static uint32_t failed_ms = 0;
@@ -703,7 +733,7 @@ void send_oldest_events() {
         lock_dolls();
         const bool title_waits = !title_wanted.isEmpty();
         unlock_dolls();
-        if (uxQueueMessagesWaiting(grade_queue) > 0 || title_waits) {  // a reading or a title goes first
+        if (a_reading_in_flight() || title_waits) {  // a reading or a title goes first
             return;
         }
         start = end + 1;
@@ -751,7 +781,11 @@ void cloud_task(void*) {
             grade(job);
         } else {
             fetch_title();
-            send_oldest_events();
+            if (a_reading_in_flight()) {
+                lumpi_net::warm(LUMPI_ADAPTER_URL);  // the handshake is done before the recording arrives
+            } else {
+                send_oldest_events();  // never during a reading: they would delay its upload and grade
+            }
         }
     }
 }

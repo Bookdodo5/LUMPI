@@ -211,8 +211,9 @@ class Handler(BaseHTTPRequestHandler):
             if not body or node not in ["1", "2", "3"] or not (attempt + page).isdigit() or not UID.fullmatch(uid):
                 return self.reply(400, "bad request", "text/plain")
             deadline["at"] = started + NEST_WAITS_S
+            practise = int(q["practise"]) if q.get("practise", "").isdigit() else None
             try:
-                answer = self.routes["assess"](int(node), int(attempt), int(page), uid, body)
+                answer = self.routes["assess"](int(node), int(attempt), int(page), uid, body, practise)
             except Exception as error:  # unknown book, AI or database down or too slow: "try again"
                 print(f"assess answered 4,0: {error!r}")
                 answer = "4,0"

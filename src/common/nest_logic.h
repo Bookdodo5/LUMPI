@@ -129,16 +129,13 @@ inline std::string doll_reply(std::string_view cloud_reply, uint32_t command, ui
 }
 
 // /v1/help. The first ask is the teacher call (new_call = true: send one help event).
-// A dark room refuses a NEW call, but a call already waiting still hears "coming" after the ACK.
-inline const char* help_reply(lumpi::HelpState& help, bool dark, uint32_t now_ms, bool& new_call) {
-    new_call = false;
-    if (help.answer() == 0) {
-        if (dark) {
-            return "dark";
-        }
-        new_call = help.on_call(now_ms);
+// A call works at any time, also in a dark room, and lasts until the teacher presses ACK.
+inline const char* help_reply(lumpi::HelpState& help, bool teacher_near, uint32_t now_ms, bool& new_call) {
+    new_call = help.answer() == 0 && help.on_call(now_ms);
+    if (help.answer() == 2) {
+        return "coming";
     }
-    return help.answer() == 2 ? "coming" : "waiting";
+    return teacher_near ? "waiting,desk" : "waiting,away";
 }
 
 // /v1/noise. A dark room pauses quiet mode. "command,5" = ask for quiet (30 s cooldown in NoiseState).

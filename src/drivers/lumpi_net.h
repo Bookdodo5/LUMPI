@@ -69,23 +69,46 @@ inline uint64_t unix_time() {
     return now > 1700000000 ? now : 0;
 }
 
+// The certificate and time limit of an encrypted connection.
+inline void secure_setup(WiFiClientSecure& secure, uint32_t timeout_ms) {
+    if (LUMPI_CLOUD_CA[0] != '\0') {
+        secure.setCACert(LUMPI_CLOUD_CA);
+    } else {
+        secure.setInsecure();  // encrypted, but the site is not checked (see the top of this file)
+        static bool warned = false;
+        if (!warned) {
+            Serial.println("[net] WARNING: no LUMPI_CLOUD_CA, so the cloud's certificate is not checked");
+            warned = true;
+        }
+    }
+    secure.setHandshakeTimeout((timeout_ms + 999) / 1000);  // seconds; the default 120 s would freeze the board
+}
+
+// The one encrypted connection request() uses.
+inline WiFiClientSecure& cloud_line() {
+    static WiFiClientSecure secure;
+    return secure;
+}
+
+// Opens the cloud connection ahead of time (the slow secure handshake), so the next https request()
+// starts sending at once. base is "https://host" with nothing after it; plain http does nothing.
+inline void warm(const char* base) {
+    static uint32_t failed_ms = 0;  // after a failure, wait 10 s: each try blocks the caller for seconds
+    if (strncmp(base, "https://", 8) != 0 || !connected() || cloud_line().connected() ||
+        (failed_ms != 0 && millis() - failed_ms < 10000)) {
+        return;
+    }
+    secure_setup(cloud_line(), 5000);
+    failed_ms = cloud_line().connect(base + 8, 443, 5000) ? 0 : millis();
+}
+
 // Opens one request: picks plain or encrypted, adds the LAN key. false = the address is broken.
 // Call it from ONE task only: the connections passed in are reused from request to request.
 inline bool open(HTTPClient& http, WiFiClient& plain, WiFiClientSecure& secure, const String& url,
                  const char* content_type, uint32_t timeout_ms) {
     bool ok;
     if (url.startsWith("https://")) {
-        if (LUMPI_CLOUD_CA[0] != '\0') {
-            secure.setCACert(LUMPI_CLOUD_CA);
-        } else {
-            secure.setInsecure();  // encrypted, but the site is not checked (see the top of this file)
-            static bool warned = false;
-            if (!warned) {
-                Serial.println("[net] WARNING: no LUMPI_CLOUD_CA, so the cloud's certificate is not checked");
-                warned = true;
-            }
-        }
-        secure.setHandshakeTimeout((timeout_ms + 999) / 1000);  // seconds; the default 120 s would freeze the board
+        secure_setup(secure, timeout_ms);
         ok = http.begin(secure, url);
     } else {
         ok = http.begin(plain, url);
@@ -95,7 +118,7 @@ inline bool open(HTTPClient& http, WiFiClient& plain, WiFiClientSecure& secure, 
     }
     // https: ask the cloud to keep the line open ("keep-alive") and hang up ourselves with secure.stop()
     // after the answer. With "Connection: close" Vercel cuts the line abruptly, and the ESP32's TLS code logs
-    // "ssl_client ... (-76) UNKNOWN ERROR CODE (004C)" while reading. Still a fresh connection every time.
+    // "ssl_client ... (-76) UNKNOWN ERROR CODE (004C)" while reading. Closed after every answer.
     // http (doll -> nest): a fresh connection every time, closed by the library.
     http.setReuse(url.startsWith("https://"));
     http.setTimeout(timeout_ms);
@@ -113,7 +136,7 @@ inline bool open(HTTPClient& http, WiFiClient& plain, WiFiClientSecure& secure, 
 inline int request(const char* method, const String& url, const uint8_t* body, size_t length,
                    const char* content_type, String& answer, uint32_t timeout_ms = 5000, Stream* stream = nullptr) {
     static WiFiClient plain;
-    static WiFiClientSecure secure;
+    WiFiClientSecure& secure = cloud_line();
     HTTPClient http;
     if (!open(http, plain, secure, url, content_type, timeout_ms)) {
         answer = "bad url";

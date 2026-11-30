@@ -168,6 +168,20 @@ inline bool begin(int sda, int scl) {
     delay(100);  // let the power circuit settle before switching on (SH1106 datasheet power-up order)
     const uint8_t display_on = 0xAF;
     ok = ok && send_commands(&display_on, 1);
+    // Wipe all 132 RAM columns once: show() only writes 128 from column_offset, so the SH1106's
+    // edge columns would keep power-on noise (a lit, never-changing strip at the side).
+    for (uint8_t page = 0; page < height / 8; ++page) {
+        const uint8_t at[] = {uint8_t(0xB0 | page), 0x00, 0x10};  // page, column 0
+        send_commands(at, sizeof(at));
+        for (int x = 0; x < 132; x += 33) {
+            Wire.beginTransmission(address);
+            Wire.write(0x40);
+            for (int i = 0; i < 33; ++i) {
+                Wire.write(0);
+            }
+            Wire.endTransmission();
+        }
+    }
     memset(buf, 0, sizeof(buf));
     show();
     return ok;

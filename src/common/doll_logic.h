@@ -190,24 +190,38 @@ struct MistakeCounts {
     }
 };
 
-// ---- 3. Absolute page knob: the whole turn covers page 1..pages ---------------------------
+// ---- 3. Page knob as a speed control (like a joystick) ------------------------------------
+// Middle of the turn = stay on this page. Turn right = pages go up, left = down. The speed grows
+// geometrically with the distance from the middle: min_rate at the edge of the middle zone, max_rate
+// at the end of the turn. The exponent is t squared, so the first half stays gentle and the
+// speed only really ramps up near the end. Pages build up as a fraction ("due"), so a short noise blip off-centre
+// adds almost nothing and is thrown away the moment the knob is back in the middle.
 
 struct PageKnob {
     int page = 1;
+    // Calibration (ADC counts 0..4095, rates in pages per second). Wider `dead` = easier "stop".
+    int centre = 2048, dead = 614;  // middle 30% of the turn
+    float min_rate = 1.0f, max_rate = 60.0f;
+    float due = 0;  // pages owed but not yet turned
+    uint32_t last_ms = 0;
 
-    // adc 0..4095 -> page 1..pages. The page changes only when the knob is a third of a page
-    // (at least 8 counts) past the current page's band, so ADC jitter at a border never flickers.
-    bool step(int adc, int pages) {
+    bool step(int adc, int pages, uint32_t now_ms) {
+        const int old = page;
         pages = std::max(1, pages);
-        const float band = 4096.0f / pages;
-        const float margin = std::max(8.0f, band / 3);
-        const int target = std::min(pages, std::max(1, 1 + int(adc / band)));
-        const bool past = adc < (page - 1) * band - margin || adc >= page * band + margin;
-        if (target == page || (!past && page <= pages)) {
-            return false;
+        page = std::min(page, pages);  // the book turned out shorter
+        const float dt = std::min(0.2f, (now_ms - last_ms) / 1000.0f);  // a stalled loop never jumps
+        last_ms = now_ms;
+        const int off = adc - centre;
+        if (std::abs(off) <= dead) {
+            due = 0;
+            return page != old;
         }
-        page = target;
-        return true;
+        const float t = std::min(1.0f, float(std::abs(off) - dead) / float(2047 - dead));  // 0..1
+        due += min_rate * std::pow(max_rate / min_rate, t * t) * dt;  // 1, 1.3, 2.8, 10, 60 pages/s
+        const int n = int(due);
+        due -= n;
+        page = std::min(pages, std::max(1, page + (off > 0 ? n : -n)));
+        return page != old;
     }
 };
 

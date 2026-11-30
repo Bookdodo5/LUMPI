@@ -116,16 +116,37 @@ int main() {
         check(counts["final"] == 1, "zero-count table slots are reused");
     }
 
-    // 5. Absolute knob: the whole turn covers 1..pages, with hysteresis at page borders.
+    // 5. Knob as speed: middle holds, speed grows with the turn up to 60 pages/s, noise can't flicker.
     {
-        PageKnob knob;  // 4 pages: bands of 1024 counts, margin 341
-        check(knob.step(4095, 4) && knob.page == 4, "full turn -> last page");
-        check(knob.step(0, 4) && knob.page == 1, "zero -> page 1");
-        check(!knob.step(1100, 4) && knob.page == 1, "just over a border stays (hysteresis)");
-        check(knob.step(1400, 4) && knob.page == 2, "well past the border -> page 2");
-        check(!knob.step(1000, 4) && knob.page == 2, "small dip back stays on page 2");
-        check(knob.step(4095, 260) && knob.page == 260, "260-page book: full turn -> 260");
-        check(knob.step(4095, 3) && knob.page == 3, "shorter book: page snaps into range");
+        PageKnob knob;  // centre 2048, dead 614, 1 .. 60 pages/s, ramps up near the end; the doll calls step every 50 ms
+        uint32_t t = 0;
+        auto hold = [&](int adc, int pages, uint32_t ms) {
+            for (uint32_t end = t + ms; t < end;) {
+                t += 50;
+                knob.step(adc, pages, t);
+            }
+        };
+        hold(2048, 200, 2000);
+        check(knob.page == 1, "middle: stays");
+        hold(2700, 200, 400);
+        check(knob.page == 1, "just off the middle: no page in 0.4 s (slow)");
+        hold(2700, 200, 800);
+        check(knob.page == 2, "just off the middle: one page after about 1 s");
+        hold(2048, 200, 100);
+        for (int i = 0; i < 40; ++i) {
+            hold(i % 2 ? 2048 : 2800, 200, 50);
+        }
+        check(knob.page == 2, "noise flicking in and out of the middle: no page");
+        hold(4095, 200, 1000);
+        check(knob.page >= 61 && knob.page <= 63, "end of the turn: about 60 pages in 1 s");
+        const int before = knob.page;
+        hold(3400, 200, 1000);
+        check(knob.page - before >= 2 && knob.page - before <= 4, "halfway: still gentle, about 3 pages/s");
+        hold(4095, 40, 3000);
+        check(knob.page == 40, "stops at the last page");
+        check(knob.step(2048, 3, t + 50) && knob.page == 3, "shorter book: page snaps into range");
+        hold(0, 40, 3000);
+        check(knob.page == 1, "turned left: stops at page 1");
     }
 
     // 6. Quiet-mode noise summary.

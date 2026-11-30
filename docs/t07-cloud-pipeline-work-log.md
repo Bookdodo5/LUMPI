@@ -289,3 +289,8 @@ Still to do by the owner: new long LUMPI_LAN_KEY on Vercel and in every config/p
   SSD1306/SH1106, IPA glyphs, card screens). LDR and HC-SR04 kept as minimal plain code. `ssl_client (-76)` log fixed
   (TLS closed before `http.end()`). Nest re-uploaded as `nest_sh1106`: LDR 16 lx, screen answered. Guide update delegated.
 - Next: upload `s2c_distance` and `s4_nest_check`, then the nest again, then doll 1 (stage 9).
+- 2026-11-30 OLED: stuck lit left column on the nest SH1106 (offset 3 never writes RAM column 2). `oled::begin()` now wipes all 132 RAM columns once. nest_sh1106 builds; not yet checked on the board. Ports now: doll COM9, nest COM11.
+- 2026-11-30 page knob is now a speed control (middle = stay, right = up, left = down, far = fast; `doll_logic::PageKnob`), new book opens at page 1. Logic test + doll build pass; not yet tried on the board.
+- 2026-11-30 page knob speed now grows smoothly (1.5 pages/s at the middle zone's edge to 30 pages/s at the end, squared curve), middle zone ±700 counts.
+- 2026-11-30 page knob: geometric speed 1.5 -> 60 pages/s, middle zone 30% (±614).
+- 2026-11-30 page knob: 1 -> 60 pages/s, exponent t squared (gentle first half, ramps near the end).

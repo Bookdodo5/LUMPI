@@ -420,8 +420,7 @@ void feedback_task(void*) {
 void control_task(void*) {
     esp_task_wdt_add(nullptr);
     static doll_logic::MistakeCounts mistakes;  // 4 kB: kept off the task's stack
-    doll_logic::PageKnob knob;
-    knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages);
+    doll_logic::PageKnob knob;  // speed control: middle = stay, see doll_logic.h
     doll_parts::Debouncer rec_btn, stop_btn;
 
     bool proposal = false, stop_held = false, stop_fired = false;
@@ -650,7 +649,7 @@ void control_task(void*) {
                 }
             }
             if (mode == M_READY &&
-                knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages)) {
+                knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages, now)) {
                 cur_passage = knob.page;
                 draw_mode();
             }
@@ -662,7 +661,7 @@ void control_task(void*) {
                 doll_logic::store(cur_uid, sizeof(cur_uid), seen);
                 cur_title[0] = '\0';
                 cur_pages = 20;  // until the cloud says how many pages this book has
-                knob.step(doll_parts::read_adc(doll_pins::page_knob), cur_pages);
+                knob.page = 1;  // a new book opens at page 1
                 cur_passage = knob.page;
                 send_net(NET_BOOK);
                 if (mode == M_READY) {

@@ -31,6 +31,12 @@ one speech model on **Runpod**. Standard library only, no frameworks.
    - `norm()` makes both sides spell a sound the same way (British base, accents, stress marks).
    - `align()` lines the two sound lists up with the fewest changes (Levenshtein distance).
    - `score_words()`: a word's score = sounds right / its sounds (extra sounds count against it).
+   - `needs_practice()` / `SMALL_WORDS`: a word is practised only if it scores under 60 and is not a small word
+     such as "a" or "of" (those are stored with their true score but never asked again). The worst word wins;
+     on a tie, the one with more wrong sounds.
+   - `practise`: the nest remembers the word to practise and sends `&practise=<word>`. `grade()` checks that word
+     first: right = code 1, close = code 2 on the same word (no limit on tries), no match or a much longer reading
+     = graded as the page. The cloud itself keeps no memory.
 3. **A word's clip and a book's title** (`GET /v1/word_audio`, `GET /v1/book`) for the nest.
 4. **The dashboard** (`GET /api/dashboard/nodes|history|scores`): rebuilt from the stored events on
    every request: latest state per doll (online/stale/offline, help), recent messages, scores.
@@ -51,6 +57,7 @@ one speech model on **Runpod**. Standard library only, no frameworks.
 - Only the nest (LAN key) can send; only the teacher (dashboard password) can read the dashboard.
 - Bodies have a size limit; a UID or word must match a strict pattern before it becomes a file name.
 - `/v1/assess` always answers within 14 s (the nest waits 18 s); recordings up to 10 s; any failure answers `4,0` ("try again").
+- A copy of each recording is saved to Storage (`recordings/<date>/`) in a thread while the AI works, so it never slows the answer.
 - Database down on `/api/telemetry` = `503`, so the nest keeps the event and resends it.
 - An event without the six fields of the right types is refused (`400`) so it cannot break the dashboard.
 

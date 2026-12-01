@@ -84,9 +84,19 @@ inline void secure_setup(WiFiClientSecure& secure, uint32_t timeout_ms) {
     secure.setHandshakeTimeout((timeout_ms + 999) / 1000);  // seconds; the default 120 s would freeze the board
 }
 
+// stop() of the library's WiFiClientSecure leaves socket number 0, so a second stop() (HTTPClient's
+// destructor makes one after ours) closed descriptor 0. That can be an open file of the outbox: the nest
+// crashed in lfs_file_close (2026-12-02). Putting -1 back makes a second stop() do nothing.
+struct SecureLine : WiFiClientSecure {
+    void stop() {
+        WiFiClientSecure::stop();
+        sslclient->socket = -1;
+    }
+};
+
 // The one encrypted connection request() uses.
-inline WiFiClientSecure& cloud_line() {
-    static WiFiClientSecure secure;
+inline SecureLine& cloud_line() {
+    static SecureLine secure;
     return secure;
 }
 
@@ -136,7 +146,7 @@ inline bool open(HTTPClient& http, WiFiClient& plain, WiFiClientSecure& secure, 
 inline int request(const char* method, const String& url, const uint8_t* body, size_t length,
                    const char* content_type, String& answer, uint32_t timeout_ms = 5000, Stream* stream = nullptr) {
     static WiFiClient plain;
-    WiFiClientSecure& secure = cloud_line();
+    SecureLine& secure = cloud_line();
     HTTPClient http;
     if (!open(http, plain, secure, url, content_type, timeout_ms)) {
         answer = "bad url";

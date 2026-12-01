@@ -246,7 +246,7 @@ inline void outbox_remove_oldest(Outbox& outbox) {
 // GETs one word clip from the cloud into its flash area. Returns its length; 0 = not saved.
 inline uint32_t download_clip(const String& url, int node, int slot, uint32_t timeout_ms) {
     static WiFiClient plain;
-    static WiFiClientSecure secure;
+    static lumpi_net::SecureLine secure;
     HTTPClient http;
     if (!lumpi_net::open(http, plain, secure, url, nullptr, timeout_ms)) {
         return 0;

@@ -125,7 +125,8 @@ inline void reply(WiFiClient& client, int code, const String& text, const char* 
 inline String text_arg(const Request& request, const char* name) {
     std::string_view all(request.query.c_str(), request.query.length());
     std::string_view value = query::find_value(all, name);
-    return String(value.data(), value.size());
+    // Missing = no pointer at all, and String(nullptr, 0) has no text: printing it crashed the nest.
+    return value.empty() ? String("") : String(value.data(), value.size());
 }
 
 // A whole number from the query, or -1 when it is missing or not a whole number.

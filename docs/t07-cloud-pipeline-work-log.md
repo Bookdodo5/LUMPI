@@ -338,3 +338,19 @@ Still to do by the owner: new long LUMPI_LAN_KEY on Vercel and in every config/p
   recording copy saved while the AI works.
 - Tests + 4 builds pass, independent review applied. NOT run on the boards yet.
 - Open: one nest panic reboot (cause unknown); pressure mat reads 0 with the book on it.
+- 2026-12-02 nest crash found: a request without `node` (e.g. an unauthorised GET /v1/status) crashed it in
+  `log_request` (`tiny_http::text_arg` returned a String with a null buffer). Fixed in tiny_http.h; upload the nest.
+  The 2026-12-02 laptop tests (2/30, 4/30 requests) were caused by this crash, so they say nothing about the network.
+  Still open: dolls' failed requests, AI execution ~5 s (was 0.5-1.2 s).
+- 2026-12-02 second nest crash (assert lfs_file_close): WiFiClientSecure::stop() leaves socket 0, so the second stop()
+  (HTTPClient destructor) closed descriptor 0 = an open outbox file. Fixed with lumpi_net::SecureLine (socket -1 after stop).
+  Probably also the old "panic" boot of 2026-11-30. Not yet run on the board.
+- 2026-12-02 after uploading the fixed nest (dolls off, Biotin B7): 40/40 requests OK, median 69 ms, worst 197 ms; ping 30/30 avg 38 ms; no crash. Next: same test with both dolls running.
+
+## Status 2026-12-02: ready for enclosure, measurements, 24 h run
+- Working on hardware: readings graded (practice word, small words skipped), teacher call by STOP hold with at desk / away,
+  Discord alert, ACK, dashboard events. Two nest crash bugs fixed (tiny_http.h text_arg; lumpi_net::SecureLine).
+- Runpod `assess` switched OFF (workers 0/0). Switch on before any reading test; AI takes about 5 s per reading (was 0.5-1.2 s on 30 Nov).
+- Open: pressure mat reads 0 with the book on it; doll-to-nest messages failed often on the old hotspot settings (fine now).
+- Remaining plan: 1 enclosure, 2 measure and report values, 3 24 h run (nest on the laptop monitor, dolls on chargers;
+  uptime from the cloud's room/status events), 4 docs, 5 video, 6 present.

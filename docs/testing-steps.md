@@ -1,5 +1,54 @@
 # LUMPI testing steps
 
+## Final-project recovery tests (2026-12-02)
+
+Based on sections II' E4, III Robustness and IV Testing in the
+[course requirements](https://docs.google.com/document/d/1eBUKyIknXkPH_oJqtiS-Vm4aKlzjjkmrdMn4oYDUgSw/edit?tab=t.0).
+Run from the project folder in PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force build
+g++ -std=c++17 -Wall -Wextra -Werror -I src/common tests/test_recovery.cpp -o build/test_recovery.exe
+./build/test_recovery.exe
+py -3.12 -m unittest discover -s tests -p test_test_log.py -v
+```
+
+The C++ test uses the same rules as the firmware. It checks lost ACKs, missing
+pieces, stale messages, timeout recovery, two dolls with the same attempt number,
+timer rollover, missing light readings and teacher/noise timers.
+Result on 2026-12-02: 56 C++ checks and 5 log-tool tests passed on the laptop.
+The six existing C++ test programs also passed. Full Python test discovery is
+blocked on Windows by the existing `time.tzset()` call in `api/_plumbing.py`.
+The power-loss case creates fresh RAM state; it does not test flash or a real reboot.
+
+For board evidence, keep the full doll wiring and upload `doll` / `doll_2` and
+`nest` (or their SH1106 versions). Use the hardware procedures in 9b and 10b–10d
+below. Run normal readings repeatedly, then repeat after Wi-Fi loss and a nest
+power cycle. Record each action, expected result, observed result and recovery
+time in `docs/test-log.md`. Hardware results for these new tests are not collected yet.
+
+Save each board's complete Monitor output as its own UTF-8 file, starting before
+reset. Keep logs locally under `build/`. Then summarize them:
+
+```powershell
+py -3.12 tools/summarize_test_log.py build/doll.log
+py -3.12 tools/summarize_test_log.py build/nest.log --board nest
+```
+
+The doll report gives release-to-result time (mean/min/max), acknowledged chunks
+divided by HTTP tries, and heartbeat spans. Codes 4 and 6 are counted but excluded
+from successful AI timing. Nest logs provide heartbeat evidence only.
+The last doll CSV timing field is not used: it can fall back to feedback completion
+when no servo pulse happened. Release-to-result is not physical actuator latency.
+
+These summaries are supporting evidence, not three completed rubric metrics.
+Cancelled readings may have no CSV row; ACK loss is not proof of radio packet
+loss; missing heartbeat logs cannot establish an uptime percentage. For the
+required three real metrics, also collect a reference sensor comparison and
+labelled AI test readings (or another metric listed in section IV). Repeat each
+measurement and retain the raw values. No real hardware performance is claimed
+by the synthetic tests above.
+
 Every check, in order, from one bare board to the whole data path.
 Do the stages top to bottom: each stage assumes the ones above it passed.
 

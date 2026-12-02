@@ -69,21 +69,94 @@ function drawModeChanges(points) {
 
 // ---- Today: one timeline ----
 
+// The cloud keeps 3 hours of mode, noise and help messages for this page (a whole day would be
+// thousands of rows every 10 s), so the timeline shows the same 3 hours.
+const TIMELINE_S = 3 * 60 * 60;
+// Text over dots stays readable: a white outline is painted under each letter.
+const HALO = { stroke: "var(--jp-white)", "stroke-width": 3, "paint-order": "stroke" };
+
+// The chart zooms to where something happened (not idle), 2 minutes either side, so a short
+// lesson is not squeezed into one corner. It still ends at "now" when the last activity is recent.
+const ZOOM_PAD_S = 120;
+const SCORE_BAR_W = 6;  // one bar per reading try, as tall as its score
+const STILL_NOW_S = 600;
+
+function activityRange(points, scores, end) {
+  const busy = points.filter((point) => point.event_type === "help" || point.event_type === "noise"
+    || modeOf(point.activity) !== "idle").map((point) => point.recorded_at)
+    .concat(scores.map((line) => line.recorded_at));
+  if (busy.length === 0) {
+    return null;
+  }
+  const last = Math.max(...busy) + ZOOM_PAD_S;
+  return [Math.min(...busy) - ZOOM_PAD_S, end - last < STILL_NOW_S ? end : last];
+}
+
+// Noise reports grouped per minute: one bar each, as tall as that minute's loudest report.
+function noisePerMinute(noise) {
+  return groupBy(noise, (point) => Math.floor(point.recorded_at / 60) * 60).map((group) => ({
+    minute: group.key,
+    loudest: Math.max(...group.items.map((point) => point.data.db)),
+    count: group.items.length,
+  }));
+}
+
+// Back-to-back minutes become one run; a gap of a minute or more starts a new run.
+function minuteRuns(minutes) {
+  const runs = [];
+  for (const minute of minutes.sort((a, b) => a.minute - b.minute)) {
+    const run = runs[runs.length - 1];
+    if (run !== undefined && minute.minute - run[run.length - 1].minute <= 60) {
+      run.push(minute);
+    } else {
+      runs.push([minute]);
+    }
+  }
+  return runs;
+}
+
+// The noise colours by height, painted in chart units so each level keeps its colour.
+function noiseGradient(noiseY) {
+  const stop = (db, color) => svgPart("stop", { offset: db === NOISE_MAX_DB ? 0 : 1 - (db - NOISE_MIN_DB)
+    / (NOISE_MAX_DB - NOISE_MIN_DB), "stop-color": color });
+  return svgPart("defs", {}, svgPart("linearGradient", { id: "noise-fill", gradientUnits: "userSpaceOnUse",
+    x1: 0, x2: 0, y1: noiseY(NOISE_MAX_DB), y2: noiseY(NOISE_MIN_DB) },
+    stop(NOISE_MAX_DB, "var(--jp-red)"), stop(TOO_LOUD_DB, "var(--jp-red)"), stop(NOISY_DB, "var(--jp-warn)"),
+    stop(NOISE_MIN_DB, "var(--jp-grey-soft)")));
+}
+
+// The score colours by height, like the noise: red under 60, amber to 85, green above.
+function scoreGradient(scoreY) {
+  const stop = (score, color) => svgPart("stop", { offset: 1 - score / 100, "stop-color": color });
+  return svgPart("defs", {}, svgPart("linearGradient", { id: "score-fill", gradientUnits: "userSpaceOnUse",
+    x1: 0, x2: 0, y1: scoreY(100), y2: scoreY(0) },
+    stop(100, "var(--jp-ok)"), stop(SCORE_GOOD, "var(--jp-ok)"), stop(SCORE_PRACTISE, "var(--jp-warn)"),
+    stop(SCORE_PRACTISE - 15, "var(--jp-red)"), stop(0, "var(--jp-red)")));
+}
+
+// Labels closer than this to one already drawn are skipped (the dot or line stays).
+function farFromAll(placed, x, y, minX, minY) {
+  return placed.every((spot) => Math.abs(spot.x - x) >= minX || Math.abs(spot.y - y) >= minY);
+}
+
 // Lanes from top to bottom: mode blocks, noise reports (Quiet Study only), each reading try's
 // score, and red dashed lines where the child pressed help.
 function drawTimeline() {
   const box = byId("timeline");
   const points = todayPoints();
   const end = Date.now() / 1000;
-  const start = Math.min(end, ...points.slice(0, 1).map((point) => point.recorded_at),
-    ...lastScores.map((line) => line.session));
-  if (end - start < 60) {
-    box.replaceChildren(emptyNote("No messages from this doll today."));
+  const windowStart = end - TIMELINE_S;
+  const recentScores = lastScores.filter((line) => line.recorded_at >= windowStart);
+  const recentPoints = points.filter((point) => point.recorded_at >= windowStart);
+  const range = activityRange(recentPoints, recentScores, end);
+  if (range === null) {
+    box.replaceChildren(emptyNote("Nothing happened on this doll in the last 3 hours."));
     return;
   }
+  const [start, stop] = range;
 
   const [left, right] = [70, 625];
-  const xOf = (time) => left + (time - start) / (end - start) * (right - left);
+  const xOf = (time) => left + (time - start) / (stop - start) * (right - left);
   const noiseY = (db) => {
     const clamped = Math.min(Math.max(db, NOISE_MIN_DB), NOISE_MAX_DB);
     return 146 - (clamped - NOISE_MIN_DB) / (NOISE_MAX_DB - NOISE_MIN_DB) * 80;
@@ -93,14 +166,11 @@ function drawTimeline() {
   const across = (y, stroke, more = {}) => {
     return svgPart("line", { x1: left, y1: y, x2: right, y2: y, stroke: stroke, ...more });
   };
-  const bandRect = (top, bottom, fill) => {
-    return svgPart("rect", { x: left, y: top, width: right - left, height: bottom - top, fill: fill });
-  };
   const description = "Today's timeline for this doll: mode, noise in Quiet Study, reading scores "
     + "and help presses.";
   const chart = svgPart("svg", { class: "chart", viewBox: "0 0 640 262", role: "img",
                                  "aria-label": description });
-  const segments = modeSegments(points, start, end);
+  const segments = modeSegments(recentPoints.filter((point) => point.recorded_at >= start), start, stop);
 
   // Quiet Study shading across every lane.
   for (const segment of segments.filter((item) => item.mode === "quiet")) {
@@ -108,30 +178,44 @@ function drawTimeline() {
                                    height: 214, fill: "var(--lm-purple)", "fill-opacity": 0.08 }));
   }
 
-  // Lane names, noise bands and the Practise line.
+  // Lane names, noise bands and the Practise line. Their labels are drawn last, over the dots.
   const lane = { "font-size": 11, "text-anchor": "end" };
-  const red = { "font-size": 9.5, fill: "var(--jp-red)" };
   chart.append(
     svgText(left - 8, 39, "Mode", lane),
-    svgText(left - 8, 110, "Noise", lane),
-    svgText(left - 8, 200, "Score", lane),
-    bandRect(noiseY(NOISE_MAX_DB), noiseY(TOO_LOUD_DB), "var(--jp-red-tint)"),
-    bandRect(noiseY(TOO_LOUD_DB), noiseY(NOISY_DB), "color-mix(in srgb,var(--jp-warn) 14%,var(--jp-white))"),
-    svgText(left + 4, noiseY(NOISE_MAX_DB) + 11, `Too loud · ${TOO_LOUD_DB}+ dB`, red),
-    svgText(left + 4, noiseY(TOO_LOUD_DB) + 11, "A bit noisy", { "font-size": 9.5, fill: "var(--jp-warn)" }),
+    svgText(left - 8, 140, "Noise", lane),
+    svgText(left - 8, 218, "Score", lane),
+    across(noiseY(TOO_LOUD_DB), "var(--jp-red)", { "stroke-dasharray": "2 3", "stroke-opacity": 0.6 }),
+    across(noiseY(NOISY_DB), "var(--jp-warn)", { "stroke-dasharray": "2 3", "stroke-opacity": 0.6 }),
     across(noiseY(NOISE_MIN_DB), "var(--jp-line)"),
     across(scoreY(SCORE_PRACTISE), "var(--jp-red)", { "stroke-dasharray": "4 3" }),
-    svgText(left + 4, scoreY(SCORE_PRACTISE) + 11, `Practise · ${SCORE_PRACTISE}`, red),
     across(scoreY(0), "var(--jp-grey-soft)"));
+  // Limits as small marks in the left margin, where no bar or dot can cover them.
+  const mark = (y, text, color) => svgText(left - 8, y + 3, text, { "font-size": 9, fill: color, "text-anchor": "end" });
+  const laneLabels = [
+    mark(noiseY(TOO_LOUD_DB), `loud ${TOO_LOUD_DB}`, "var(--jp-red)"),
+    mark(noiseY(NOISY_DB), `noisy ${NOISY_DB}`, "var(--jp-warn)"),
+    mark(scoreY(SCORE_PRACTISE), `pass ${SCORE_PRACTISE}%`, "var(--jp-red)")];
 
   // Help presses: drawn first, so blocks and dots stay on top of the line.
-  for (const point of points.filter((item) => item.event_type === "help")) {
+  // Presses close together share one label: "⚑ Help 01:22 ×3".
+  const helps = recentPoints.filter((item) => item.event_type === "help" && item.recorded_at >= start);
+  const helpGroups = [];
+  for (const point of helps) {
     const x = xOf(point.recorded_at);
-    chart.append(
-      svgPart("line", { x1: x, y1: 14, x2: x, y2: 230, stroke: "var(--jp-red)", "stroke-width": 1.5,
-                        "stroke-dasharray": "4 3", "stroke-opacity": 0.8 }),
-      svgText(Math.min(x, right), 11, `⚑ Help ${clockTime(point.recorded_at)}`, { "font-size": 10.5,
-        "font-weight": 700, fill: "var(--jp-red)", "text-anchor": x > right - 60 ? "end" : "middle" }));
+    const group = helpGroups[helpGroups.length - 1];
+    if (group !== undefined && x - group.x < 70) {
+      group.count += 1;
+    } else {
+      helpGroups.push({ x: x, time: point.recorded_at, count: 1 });
+    }
+    chart.append(svgPart("line", { x1: x, y1: 14, x2: x, y2: 230, stroke: "var(--jp-red)", "stroke-width": 1.5,
+                                   "stroke-dasharray": "4 3", "stroke-opacity": 0.8 }));
+  }
+  for (const group of helpGroups) {
+    const label = `⚑ Help ${clockTime(group.time)}` + (group.count > 1 ? ` ×${group.count}` : "");
+    const anchor = group.x > right - 60 ? "end" : group.x < left + 40 ? "start" : "middle";
+    chart.append(svgText(group.x, 11, label, { "font-size": 10.5, "font-weight": 700, fill: "var(--jp-red)",
+                                               "text-anchor": anchor }));
   }
 
   // Mode blocks, named when wide enough.
@@ -149,47 +233,65 @@ function drawTimeline() {
     }
   }
 
-  // Noise reports: one stem and dot per report.
-  const noise = points.filter((point) => point.event_type === "noise");
-  for (const point of noise) {
-    const x = xOf(point.recorded_at);
-    const y = noiseY(point.data.db);
-    const color = point.data.db >= TOO_LOUD_DB ? "var(--jp-red)" : "var(--jp-warn)";
-    const tooltip = `${clockTime(point.recorded_at)} · ${Math.round(point.data.db)} dB`;
+  // Noise: a filled area like btop, one point per minute (its loudest report). Colour fades
+  // from grey (quiet) through amber (noisy) to red (too loud). A minute with no report breaks it.
+  const noise = recentPoints.filter((point) => point.event_type === "noise" && point.recorded_at >= start);
+  chart.append(noiseGradient(noiseY));
+  const base = noiseY(NOISE_MIN_DB);
+  for (const run of minuteRuns(noisePerMinute(noise))) {
+    const tops = run.map((minute) => `${xOf(minute.minute + 30).toFixed(1)},${noiseY(minute.loudest).toFixed(1)}`);
+    const first = xOf(run[0].minute + 30).toFixed(1);
+    const last = xOf(run[run.length - 1].minute + 30).toFixed(1);
     chart.append(
-      svgPart("line", { x1: x, y1: noiseY(NOISE_MIN_DB), x2: x, y2: y, stroke: "var(--jp-grey-soft)" }),
-      svgPart("circle", { cx: x, cy: y, r: 4.5, fill: color, stroke: "var(--jp-white)", "stroke-width": 1.5 },
-        svgPart("title", {}, tooltip)));
+      svgPart("path", { d: `M${first},${base} L${tops.join(" L")} L${last},${base} Z`,
+                        fill: "url(#noise-fill)", "fill-opacity": 0.55 }),
+      svgPart("polyline", { points: tops.join(" "), fill: "none", stroke: "url(#noise-fill)", "stroke-width": 2,
+                            "stroke-linejoin": "round" }));
+  }
+  for (const minute of noisePerMinute(noise)) {  // invisible hover targets, one per minute
+    const tooltip = `${clockTime(minute.minute)} · loudest ${Math.round(minute.loudest)} dB · `
+      + `${minute.count} report${minute.count > 1 ? "s" : ""}`;
+    chart.append(svgPart("rect", { x: xOf(minute.minute), y: noiseY(NOISE_MAX_DB), width: xOf(minute.minute + 60) - xOf(minute.minute),
+                                   height: base - noiseY(NOISE_MAX_DB), fill: "transparent" }, svgPart("title", {}, tooltip)));
   }
   chart.append(svgText(left, 61, `${noise.length} noise reports in Quiet Study`, { "font-size": 10.5,
     fill: noise.length > 0 ? "var(--jp-red)" : "var(--jp-grey)", "font-weight": 700 }));
 
   // Scores: one dot per reading try, joined inside each session, session average over the last one.
-  for (const session of sessionsOf(lastScores)) {
-    const coords = session.lines.map((line) => {
-      return `${xOf(line.recorded_at).toFixed(1)},${scoreY(line.score).toFixed(1)}`;
-    });
-    chart.append(svgPart("polyline", { points: coords.join(" "), fill: "none", stroke: "var(--jp-grey-soft)",
-                                       "stroke-width": 1.5 }));
+  chart.append(scoreGradient(scoreY));
+  const scoreLabels = [];
+  const placed = [];
+  for (const session of sessionsOf(recentScores)) {
     for (const line of session.lines) {
-      const dot = { cx: xOf(line.recorded_at), cy: scoreY(line.score), r: 4, fill: band(line.score).color };
+      const top = scoreY(line.score);
+      const x = xOf(line.recorded_at) - SCORE_BAR_W / 2;
+      const bar = { x: x, y: top, width: SCORE_BAR_W, height: Math.max(scoreY(0) - top, 1),
+                    fill: "url(#score-fill)", "fill-opacity": 0.55 };
       const tooltip = `${clockTime(line.recorded_at)} · p.${line.passage} try ${line.attempt} · `
         + percent(line.score);
-      chart.append(svgPart("circle", dot, svgPart("title", {}, tooltip)));
+      chart.append(
+        svgPart("rect", bar, svgPart("title", {}, tooltip)),
+        svgPart("line", { x1: x, y1: top, x2: x + SCORE_BAR_W, y2: top, stroke: band(line.score).color,
+                          "stroke-width": 2 }));
     }
     const last = session.lines[session.lines.length - 1];
     const lastX = xOf(last.recorded_at);
-    const nearEdge = lastX > right - 20;  // near the right edge the label goes left of the dot
-    chart.append(svgText(nearEdge ? lastX - 8 : lastX, scoreY(last.score) - 7, percent(session.avg),
-      { "font-weight": 700, fill: band(session.avg).color, "text-anchor": nearEdge ? "end" : "middle" }));
+    const labelY = scoreY(Math.max(...session.lines.map((line) => line.score))) - 5;
+    if (farFromAll(placed, lastX, labelY, 30, 12)) {
+      placed.push({ x: lastX, y: labelY });
+      const anchor = lastX > right - 20 ? "end" : lastX < left + 20 ? "start" : "middle";
+      scoreLabels.push(svgText(lastX, labelY, percent(session.avg),
+        { "font-weight": 700, fill: band(session.avg).color, "text-anchor": anchor, ...HALO }));
+    }
   }
+  chart.append(...laneLabels, ...scoreLabels);
 
   // Time axis: 4 ticks, the last one "now".
   for (let i = 0; i <= 3; i++) {
-    const time = start + (end - start) * i / 3;
+    const time = start + (stop - start) * i / 3;
     const x = xOf(time);
     chart.append(svgPart("line", { x1: x, y1: 230, x2: x, y2: 234, stroke: "var(--jp-grey-soft)" }),
-      svgText(x, 248, i === 3 ? "now" : clockTime(time),
+      svgText(x, 248, i === 3 && stop === end ? "now" : clockTime(time),
               { "text-anchor": ["start", "middle", "middle", "end"][i] }));
   }
   box.replaceChildren(chart);
@@ -236,7 +338,7 @@ function drawLatest() {
   const today = view === "today";
   const steps = today ? sessionsOf(lastScores) : classesOf(lastScores);
   const latest = steps[steps.length - 1];
-  setText("timeline-title", today ? "Today: mode, noise and score" : "Past classes: score per class");
+  setText("timeline-title", today ? "Last 3 hours: mode, noise and score" : "Past classes: score per class");
   setText("timeline-note", today ? "Shaded = Quiet Study · noise is only measured there"
     : `${steps.length} classes`);
   if (today) {

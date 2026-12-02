@@ -75,11 +75,24 @@ const TIMELINE_S = 3 * 60 * 60;
 // Text over dots stays readable: a white outline is painted under each letter.
 const HALO = { stroke: "var(--jp-white)", "stroke-width": 3, "paint-order": "stroke" };
 
-// The chart zooms to where something happened (not idle), 2 minutes either side, so a short
-// lesson is not squeezed into one corner. It still ends at "now" when the last activity is recent.
-const ZOOM_PAD_S = 120;
-const SCORE_BAR_W = 6;  // one bar per reading try, as tall as its score
-const STILL_NOW_S = 600;
+// The chart zooms to where something happened (not idle), with a thin margin either side, so a
+// short lesson fills the width. It ends at "now" only while the doll is still busy.
+const ZOOM_PAD_SHARE = 0.03;  // margin = 3% of the busy stretch ...
+const ZOOM_PAD_MIN_S = 10;    // ... but at least 10 s
+const STILL_NOW_S = 60;
+// Time is cut into equal slots, like btop's columns: about 70 across the chart, each 30 s, 1, 2,
+// 5 or 10 minutes. Noise and score both use them, so every bar is the same width and gap.
+const SLOT_CHOICES_S = [30, 60, 120, 300, 600];
+const SLOTS_ACROSS = 70;
+
+function slotSize(start, stop) {
+  const want = (stop - start) / SLOTS_ACROSS;
+  return SLOT_CHOICES_S.find((choice) => choice >= want) ?? SLOT_CHOICES_S[SLOT_CHOICES_S.length - 1];
+}
+
+function slotOf(time, slot) {
+  return Math.floor(time / slot) * slot;
+}
 
 function activityRange(points, scores, end) {
   const busy = points.filter((point) => point.event_type === "help" || point.event_type === "noise"
@@ -88,36 +101,46 @@ function activityRange(points, scores, end) {
   if (busy.length === 0) {
     return null;
   }
-  const last = Math.max(...busy) + ZOOM_PAD_S;
-  return [Math.min(...busy) - ZOOM_PAD_S, end - last < STILL_NOW_S ? end : last];
+  const [first, last] = [Math.min(...busy), Math.max(...busy)];
+  const pad = Math.max(ZOOM_PAD_MIN_S, (last - first) * ZOOM_PAD_SHARE);
+  return [first - pad, end - last < STILL_NOW_S ? end : last + pad];
 }
 
-// Noise reports grouped per minute: one bar each, as tall as that minute's loudest report.
-function noisePerMinute(noise) {
-  return groupBy(noise, (point) => Math.floor(point.recorded_at / 60) * 60).map((group) => {
+// Noise reports per slot: one step each, as tall as that slot's loudest report.
+function noisePerSlot(noise, slot) {
+  return groupBy(noise, (point) => slotOf(point.recorded_at, slot)).map((group) => {
     const times = group.items.map((point) => point.recorded_at);
     return {
-      minute: group.key,
-      from: Math.min(...times),                                // the step covers only the reports' own
-      to: Math.min(Math.max(...times) + 10, group.key + 60),   // time, so it never leaves Quiet Study
+      start: group.key,
+      from: Math.min(...times),                                 // the step covers only the reports' own
+      to: Math.min(Math.max(...times) + 10, group.key + slot),  // time, so it never leaves Quiet Study
       loudest: Math.max(...group.items.map((point) => point.data.db)),
       count: group.items.length,
     };
   });
 }
 
+// Reading tries per slot: one bar each, as tall as the average score of the tries in it.
+function scoresPerSlot(lines, slot) {
+  return groupBy(lines, (line) => slotOf(line.recorded_at, slot)).map((group) => ({
+    start: group.key,
+    avg: average(group.items),
+    tries: group.items,
+  }));
+}
+
 // Minutes with reports back to back become one run; a pause of more than 30 s (Reading, say)
 // starts a new run, so the line never crosses time when nothing was measured.
 const NOISE_GAP_S = 30;
 
-function minuteRuns(minutes) {
+function slotRuns(slots) {
   const runs = [];
-  for (const minute of minutes.sort((a, b) => a.minute - b.minute)) {
+  for (const item of slots.sort((a, b) => a.start - b.start)) {
     const run = runs[runs.length - 1];
-    if (run !== undefined && minute.from - run[run.length - 1].to <= NOISE_GAP_S) {
-      run.push(minute);
+    if (run !== undefined && item.from - run[run.length - 1].to <= NOISE_GAP_S) {
+      run.push(item);
     } else {
-      runs.push([minute]);
+      runs.push([item]);
     }
   }
   return runs;
@@ -162,6 +185,7 @@ function drawTimeline() {
     return;
   }
   const [start, stop] = range;
+  const slot = slotSize(start, stop);
 
   const [left, right] = [70, 625];
   const xOf = (time) => left + (time - start) / (stop - start) * (right - left);
@@ -246,10 +270,11 @@ function drawTimeline() {
   const noise = recentPoints.filter((point) => point.event_type === "noise" && point.recorded_at >= start);
   chart.append(noiseGradient(noiseY));
   const base = noiseY(NOISE_MIN_DB);
-  for (const run of minuteRuns(noisePerMinute(noise))) {
+  const noiseSlots = noisePerSlot(noise, slot);
+  for (const run of slotRuns(noiseSlots)) {
     // Each minute is a flat step across its own width, so a lone minute is still visible.
-    const tops = run.flatMap((minute) => [minute.from, minute.to]
-      .map((time) => `${xOf(time).toFixed(1)},${noiseY(minute.loudest).toFixed(1)}`));
+    const tops = run.flatMap((item) => [item.from, item.to]
+      .map((time) => `${xOf(time).toFixed(1)},${noiseY(item.loudest).toFixed(1)}`));
     const first = xOf(run[0].from).toFixed(1);
     const last = xOf(run[run.length - 1].to).toFixed(1);
     chart.append(
@@ -258,35 +283,36 @@ function drawTimeline() {
       svgPart("polyline", { points: tops.join(" "), fill: "none", stroke: "url(#noise-fill)", "stroke-width": 2,
                             "stroke-linejoin": "round" }));
   }
-  for (const minute of noisePerMinute(noise)) {  // invisible hover targets, one per minute
-    const tooltip = `${clockTime(minute.minute)} · loudest ${Math.round(minute.loudest)} dB · `
-      + `${minute.count} report${minute.count > 1 ? "s" : ""}`;
-    chart.append(svgPart("rect", { x: xOf(minute.minute), y: noiseY(NOISE_MAX_DB), width: xOf(minute.minute + 60) - xOf(minute.minute),
+  for (const item of noiseSlots) {  // invisible hover targets, one per slot
+    const tooltip = `${clockTime(item.start)} · loudest ${Math.round(item.loudest)} dB · `
+      + `${item.count} report${item.count > 1 ? "s" : ""}`;
+    chart.append(svgPart("rect", { x: xOf(item.start), y: noiseY(NOISE_MAX_DB), width: xOf(item.start + slot) - xOf(item.start),
                                    height: base - noiseY(NOISE_MAX_DB), fill: "transparent" }, svgPart("title", {}, tooltip)));
   }
   chart.append(svgText(left, 61, `${noise.length} noise reports in Quiet Study`, { "font-size": 10.5,
     fill: noise.length > 0 ? "var(--jp-red)" : "var(--jp-grey)", "font-weight": 700, ...HALO }));
 
-  // Scores: one dot per reading try, joined inside each session, session average over the last one.
+  // Scores: one bar per slot (the average of its tries), the session average over each session.
   chart.append(scoreGradient(scoreY));
+  const columns = scoresPerSlot(recentScores, slot);
+  const gap = 2;
+  for (const column of columns) {
+    const x = xOf(column.start) + gap / 2;
+    const width = Math.max(1.5, xOf(column.start + slot) - xOf(column.start) - gap);
+    const top = scoreY(column.avg);
+    const tries = column.tries.map((line) => `${clockTime(line.recorded_at)} try ${line.attempt} · ${percent(line.score)}`);
+    chart.append(
+      svgPart("rect", { x: x, y: top, width: width, height: Math.max(scoreY(0) - top, 1),
+                        fill: "url(#score-fill)", "fill-opacity": 0.55 }, svgPart("title", {}, tries.join("\n"))),
+      svgPart("line", { x1: x, y1: top, x2: x + width, y2: top, stroke: band(column.avg).color, "stroke-width": 2 }));
+  }
   const scoreLabels = [];
   const placed = [];
   for (const session of sessionsOf(recentScores)) {
-    for (const line of session.lines) {
-      const top = scoreY(line.score);
-      const x = xOf(line.recorded_at) - SCORE_BAR_W / 2;
-      const bar = { x: x, y: top, width: SCORE_BAR_W, height: Math.max(scoreY(0) - top, 1),
-                    fill: "url(#score-fill)", "fill-opacity": 0.55 };
-      const tooltip = `${clockTime(line.recorded_at)} · p.${line.passage} try ${line.attempt} · `
-        + percent(line.score);
-      chart.append(
-        svgPart("rect", bar, svgPart("title", {}, tooltip)),
-        svgPart("line", { x1: x, y1: top, x2: x + SCORE_BAR_W, y2: top, stroke: band(line.score).color,
-                          "stroke-width": 2 }));
-    }
-    const last = session.lines[session.lines.length - 1];
-    const lastX = xOf(last.recorded_at);
-    const labelY = scoreY(Math.max(...session.lines.map((line) => line.score))) - 5;
+    const slots = new Set(session.lines.map((line) => slotOf(line.recorded_at, slot)));
+    const own = columns.filter((column) => slots.has(column.start));
+    const lastX = xOf(Math.max(...own.map((column) => column.start)) + slot / 2);
+    const labelY = scoreY(Math.max(...own.map((column) => column.avg))) - 5;
     if (farFromAll(placed, lastX, labelY, 30, 12)) {
       placed.push({ x: lastX, y: labelY });
       const anchor = lastX > right - 20 ? "end" : lastX < left + 20 ? "start" : "middle";

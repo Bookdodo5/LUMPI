@@ -2,10 +2,6 @@
 
 Teacher dashboard, doll page (sample data, not a real class).
 
-**3-minute lesson**
-
-![Doll page after a 3-minute lesson](docs/screenshots/doll-page-3min.png)
-
 **10-minute lesson**
 
 ![Doll page after a 10-minute lesson](docs/screenshots/doll-page-10min.png)
@@ -13,6 +9,10 @@ Teacher dashboard, doll page (sample data, not a real class).
 **30-minute lesson**
 
 ![Doll page after a 30-minute lesson](docs/screenshots/doll-page-30min.png)
+
+**2-hour class** (Quiet Study and Reading in turns, with a break)
+
+![Doll page after a 2-hour class](docs/screenshots/doll-page-2h.png)
 
 Build guide: https://lumpi-build-guide.vercel.app
 

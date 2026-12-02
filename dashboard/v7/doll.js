@@ -94,19 +94,27 @@ function activityRange(points, scores, end) {
 
 // Noise reports grouped per minute: one bar each, as tall as that minute's loudest report.
 function noisePerMinute(noise) {
-  return groupBy(noise, (point) => Math.floor(point.recorded_at / 60) * 60).map((group) => ({
-    minute: group.key,
-    loudest: Math.max(...group.items.map((point) => point.data.db)),
-    count: group.items.length,
-  }));
+  return groupBy(noise, (point) => Math.floor(point.recorded_at / 60) * 60).map((group) => {
+    const times = group.items.map((point) => point.recorded_at);
+    return {
+      minute: group.key,
+      from: Math.min(...times),                                // the step covers only the reports' own
+      to: Math.min(Math.max(...times) + 10, group.key + 60),   // time, so it never leaves Quiet Study
+      loudest: Math.max(...group.items.map((point) => point.data.db)),
+      count: group.items.length,
+    };
+  });
 }
 
-// Back-to-back minutes become one run; a gap of a minute or more starts a new run.
+// Minutes with reports back to back become one run; a pause of more than 30 s (Reading, say)
+// starts a new run, so the line never crosses time when nothing was measured.
+const NOISE_GAP_S = 30;
+
 function minuteRuns(minutes) {
   const runs = [];
   for (const minute of minutes.sort((a, b) => a.minute - b.minute)) {
     const run = runs[runs.length - 1];
-    if (run !== undefined && minute.minute - run[run.length - 1].minute <= 60) {
+    if (run !== undefined && minute.from - run[run.length - 1].to <= NOISE_GAP_S) {
       run.push(minute);
     } else {
       runs.push([minute]);
@@ -239,9 +247,11 @@ function drawTimeline() {
   chart.append(noiseGradient(noiseY));
   const base = noiseY(NOISE_MIN_DB);
   for (const run of minuteRuns(noisePerMinute(noise))) {
-    const tops = run.map((minute) => `${xOf(minute.minute + 30).toFixed(1)},${noiseY(minute.loudest).toFixed(1)}`);
-    const first = xOf(run[0].minute + 30).toFixed(1);
-    const last = xOf(run[run.length - 1].minute + 30).toFixed(1);
+    // Each minute is a flat step across its own width, so a lone minute is still visible.
+    const tops = run.flatMap((minute) => [minute.from, minute.to]
+      .map((time) => `${xOf(time).toFixed(1)},${noiseY(minute.loudest).toFixed(1)}`));
+    const first = xOf(run[0].from).toFixed(1);
+    const last = xOf(run[run.length - 1].to).toFixed(1);
     chart.append(
       svgPart("path", { d: `M${first},${base} L${tops.join(" L")} L${last},${base} Z`,
                         fill: "url(#noise-fill)", "fill-opacity": 0.55 }),
@@ -255,7 +265,7 @@ function drawTimeline() {
                                    height: base - noiseY(NOISE_MAX_DB), fill: "transparent" }, svgPart("title", {}, tooltip)));
   }
   chart.append(svgText(left, 61, `${noise.length} noise reports in Quiet Study`, { "font-size": 10.5,
-    fill: noise.length > 0 ? "var(--jp-red)" : "var(--jp-grey)", "font-weight": 700 }));
+    fill: noise.length > 0 ? "var(--jp-red)" : "var(--jp-grey)", "font-weight": 700, ...HALO }));
 
   // Scores: one dot per reading try, joined inside each session, session average over the last one.
   chart.append(scoreGradient(scoreY));

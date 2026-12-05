@@ -156,15 +156,6 @@ function noiseGradient(noiseY) {
     stop(NOISE_MIN_DB, "var(--jp-grey-soft)")));
 }
 
-// The score colours by height, like the noise: red under 60, amber to 85, green above.
-function scoreGradient(scoreY) {
-  const stop = (score, color) => svgPart("stop", { offset: 1 - score / 100, "stop-color": color });
-  return svgPart("defs", {}, svgPart("linearGradient", { id: "score-fill", gradientUnits: "userSpaceOnUse",
-    x1: 0, x2: 0, y1: scoreY(100), y2: scoreY(0) },
-    stop(100, "var(--jp-ok)"), stop(SCORE_GOOD, "var(--jp-ok)"), stop(SCORE_PRACTISE, "var(--jp-warn)"),
-    stop(SCORE_PRACTISE - 15, "var(--jp-red)"), stop(0, "var(--jp-red)")));
-}
-
 // Labels closer than this to one already drawn are skipped (the dot or line stays).
 function farFromAll(placed, x, y, minX, minY) {
   return placed.every((spot) => Math.abs(spot.x - x) >= minX || Math.abs(spot.y - y) >= minY);
@@ -293,7 +284,7 @@ function drawTimeline() {
     fill: noise.length > 0 ? "var(--jp-red)" : "var(--jp-grey)", "font-weight": 700, ...HALO }));
 
   // Scores: one bar per slot (the average of its tries), the session average over each session.
-  chart.append(scoreGradient(scoreY));
+  chart.append(scoreGradient(scoreY, "score-fill"));
   const columns = scoresPerSlot(recentScores, slot);
   const gap = 2;
   for (const column of columns) {

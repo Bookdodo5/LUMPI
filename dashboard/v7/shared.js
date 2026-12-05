@@ -642,3 +642,13 @@ function scoreGauge(score) {
               "text-anchor": "middle" }));
   return gauge;
 }
+
+// The score colours by height: red under 60, amber to 85, green above. Painted in chart units
+// between scoreY(100) and scoreY(0), so a bar shows the colour of every level it reaches.
+function scoreGradient(scoreY, id) {
+  const stop = (score, color) => svgPart("stop", { offset: 1 - score / 100, "stop-color": color });
+  return svgPart("defs", {}, svgPart("linearGradient", { id: id, gradientUnits: "userSpaceOnUse",
+    x1: 0, x2: 0, y1: scoreY(100), y2: scoreY(0) },
+    stop(100, "var(--jp-ok)"), stop(SCORE_GOOD, "var(--jp-ok)"), stop(SCORE_PRACTISE, "var(--jp-warn)"),
+    stop(SCORE_PRACTISE - 15, "var(--jp-red)"), stop(0, "var(--jp-red)")));
+}

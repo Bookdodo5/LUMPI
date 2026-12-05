@@ -228,14 +228,8 @@ function drawTrend(scores) {
       box.replaceChildren(emptyNote("No reading scores in this class yet."));
       return;
     }
-    // The class clock runs from the first session to now.
-    const end = Date.now() / 1000;
-    const middle = (start + end) / 2;
-    const labels = [{ x: start, text: clockTime(start) }, { x: middle, text: clockTime(middle) },
-                    { x: end, text: "now" }];
     setText("trend-note", `Session average · class started ${clockTime(start)}`);
-    const description = "Average score of each reading session today, one line per doll.";
-    box.replaceChildren(scoreChart(series, start, end, labels, description));
+    box.replaceChildren(sessionBars(scores));
   } else {
     const days = classesOf(scores).map((entry) => entry.day);
     const series = DOLL_IDS.map((dollId) => ({
@@ -250,6 +244,73 @@ function drawTrend(scores) {
     setText("trend-note", `Class average per day · ${days.length} classes`);
     box.replaceChildren(scores.length === 0 ? emptyNote("No saved classes yet.")
       : dayChart(series, days, "Average score of each class day, one line per doll."));
+  }
+}
+
+// Today's sessions, one row per doll: a bar per session in order (equal widths), as tall as its
+// average and coloured by height like the doll page; the latest score and its change on the right.
+const TREND_LANE_H = 95;
+const TREND_BAR_MAX_W = 34;
+
+function sessionBars(scores) {
+  const lanes = DOLL_IDS.map((dollId) => ({ dollId: dollId, sessions: sessionsOf(ofDoll(scores, dollId)) }));
+  const height = 22 + lanes.length * (TREND_LANE_H + 22);
+  const chart = svgPart("svg", { class: "chart", viewBox: `0 0 640 ${height}`, role: "img",
+    "aria-label": "Average score of each reading session today, one row per doll." });
+  lanes.forEach((lane, i) => drawTrendLane(chart, lane, 12 + i * (TREND_LANE_H + 22)));
+  return chart;
+}
+
+function drawTrendLane(chart, lane, top) {
+  const [left, right] = [70, 545];
+  const base = top + TREND_LANE_H;
+  const scoreY = (score) => base - score / 100 * (TREND_LANE_H - 16);
+  const id = `trend-fill-${lane.dollId}`;
+  chart.append(scoreGradient(scoreY, id),
+    svgText(left - 10, top + 14, `Doll ${lane.dollId}`, { "font-size": 12, "font-weight": 700,
+                                                                       fill: "var(--jp-black)", "text-anchor": "end" }),
+    svgText(left - 10, scoreY(SCORE_PRACTISE) + 3, `pass ${SCORE_PRACTISE}%`,
+            { "font-size": 9, fill: "var(--jp-red)", "text-anchor": "end" }),
+    svgPart("line", { x1: left, y1: scoreY(SCORE_PRACTISE), x2: right, y2: scoreY(SCORE_PRACTISE),
+                      stroke: "var(--jp-red)", "stroke-dasharray": "4 3", "stroke-opacity": 0.6 }),
+    svgPart("line", { x1: left, y1: base, x2: right, y2: base, stroke: "var(--jp-grey-soft)" }));
+  if (lane.sessions.length === 0) {
+    chart.append(svgText((left + right) / 2, top + TREND_LANE_H / 2, "No readings yet",
+                         { "text-anchor": "middle", "font-size": 11 }));
+    return;
+  }
+  const slot = (right - left) / Math.max(lane.sessions.length, 6);
+  const width = Math.min(TREND_BAR_MAX_W, slot * 0.7);
+  const labelEvery = Math.ceil(lane.sessions.length / 8);
+  lane.sessions.forEach((session, i) => {
+    const x = left + slot * i + (slot - width) / 2;
+    const y = scoreY(session.avg);
+    const tooltip = `Doll ${lane.dollId} · ${clockTime(session.start)}–${clockTime(session.end)} · `
+      + `${percent(session.avg)} · ${session.count} tries`;
+    chart.append(
+      svgPart("rect", { x: x, y: y, width: width, height: Math.max(base - y, 1), fill: `url(#${id})`,
+                        "fill-opacity": 0.55 }, svgPart("title", {}, tooltip)),
+      svgPart("line", { x1: x, y1: y, x2: x + width, y2: y, stroke: band(session.avg).color, "stroke-width": 2 }),
+      svgText(x + width / 2, y - 5, percent(session.avg), { "font-size": 10, "font-weight": 700,
+                                                            fill: "var(--jp-grey)", "text-anchor": "middle" }));
+    if (i % labelEvery === 0) {
+      chart.append(svgText(x + width / 2, base + 13, clockTime(session.start),
+                           { "font-size": 9.5, "text-anchor": "middle" }));
+    }
+  });
+  drawTrendLatest(chart, lane.sessions, top);
+}
+
+// The right edge: the latest session's score, and how far it moved from the first one today.
+function drawTrendLatest(chart, sessions, top) {
+  const latest = sessions[sessions.length - 1];
+  const change = latest.avg - sessions[0].avg;
+  chart.append(
+    svgText(560, top + 34, percent(latest.avg), { "font-size": 22, "font-weight": 700, fill: band(latest.avg).color }),
+    svgText(560, top + 52, "latest session", { "font-size": 9.5 }));
+  if (sessions.length > 1) {
+    chart.append(svgText(560, top + 68, `${changeText(change)} since first`,
+                         { "font-size": 10, "font-weight": 700, fill: change >= 0 ? "var(--jp-ok)" : "var(--jp-red)" }));
   }
 }
 

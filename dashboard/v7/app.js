@@ -11,7 +11,7 @@ const TEACHER_NEAR_CM = 40;  // teacher near / teacher screen on below this
 
 // Display scales (not nest settings): the gauge and light charts run 0 to 1000 lx on a log scale, the distance bar 0 to 100 cm.
 const LUX_MAX = 1000;
-const LUX_TICKS = [0, 10, 100, LUX_MAX];  // labelled lux values on the gauge and the light chart
+const LUX_TICKS = [0, 10, 100, LUX_MAX];  // labelled lux values on the gauge
 
 // Lux -> 0 to 1 along the scale (log, so 5 vs 8 lx and 150 vs 400 lx are all readable).
 const luxPart = (lux) => Math.min(1, Math.log10(1 + Math.max(lux, 0)) / Math.log10(1 + LUX_MAX));
@@ -229,39 +229,44 @@ function drawTrend(scores) {
       return;
     }
     setText("trend-note", `Session average · class started ${clockTime(start)}`);
-    box.replaceChildren(sessionBars(scores));
+    box.replaceChildren(trendBars(DOLL_IDS.map((dollId) => ({
+      dollId: dollId,
+      items: sessionsOf(ofDoll(scores, dollId)).map((session) => ({
+        avg: session.avg,
+        label: clockTime(session.start),
+        title: `Doll ${dollId} · ${clockTime(session.start)}–${clockTime(session.end)} · `
+          + `${percent(session.avg)} · ${session.count} tries`,
+      })),
+    })), "session"));
   } else {
-    const days = classesOf(scores).map((entry) => entry.day);
-    const series = DOLL_IDS.map((dollId) => ({
-      name: `Doll ${dollId}`,
-      color: DOLL_COLOR[dollId],
-      points: classesOf(ofDoll(scores, dollId)).map((entry) => ({
-        x: days.indexOf(entry.day),
-        y: entry.avg,
+    const days = classesOf(scores);
+    setText("trend-note", `Class average per day · ${days.length} classes`);
+    box.replaceChildren(scores.length === 0 ? emptyNote("No saved classes yet.") : trendBars(DOLL_IDS.map((dollId) => ({
+      dollId: dollId,
+      items: classesOf(ofDoll(scores, dollId)).map((entry) => ({
+        avg: entry.avg,
+        label: shortDay(entry.day),
         title: `Doll ${dollId} · ${shortDay(entry.day)} · ${percent(entry.avg)} · ${entry.sessions} sessions`,
       })),
-    }));
-    setText("trend-note", `Class average per day · ${days.length} classes`);
-    box.replaceChildren(scores.length === 0 ? emptyNote("No saved classes yet.")
-      : dayChart(series, days, "Average score of each class day, one line per doll."));
+    })), "class"));
   }
 }
 
-// Today's sessions, one row per doll: a bar per session in order (equal widths), as tall as its
-// average and coloured by height like the doll page; the latest score and its change on the right.
+// One row per doll: a bar per session (Today) or per class day (Past), in order and equal widths,
+// as tall as its average and coloured by height like the doll page; the latest score and its
+// change since the first on the right. lanes = [{dollId, items: [{avg, label, title}]}].
 const TREND_LANE_H = 95;
 const TREND_BAR_MAX_W = 34;
 
-function sessionBars(scores) {
-  const lanes = DOLL_IDS.map((dollId) => ({ dollId: dollId, sessions: sessionsOf(ofDoll(scores, dollId)) }));
+function trendBars(lanes, unit) {
   const height = 22 + lanes.length * (TREND_LANE_H + 22);
   const chart = svgPart("svg", { class: "chart", viewBox: `0 0 640 ${height}`, role: "img",
     "aria-label": "Average score of each reading session today, one row per doll." });
-  lanes.forEach((lane, i) => drawTrendLane(chart, lane, 12 + i * (TREND_LANE_H + 22)));
+  lanes.forEach((lane, i) => drawTrendLane(chart, lane, 12 + i * (TREND_LANE_H + 22), unit));
   return chart;
 }
 
-function drawTrendLane(chart, lane, top) {
+function drawTrendLane(chart, lane, top, unit) {
   const [left, right] = [70, 545];
   const base = top + TREND_LANE_H;
   const scoreY = (score) => base - score / 100 * (TREND_LANE_H - 16);
@@ -274,41 +279,38 @@ function drawTrendLane(chart, lane, top) {
     svgPart("line", { x1: left, y1: scoreY(SCORE_PRACTISE), x2: right, y2: scoreY(SCORE_PRACTISE),
                       stroke: "var(--jp-red)", "stroke-dasharray": "4 3", "stroke-opacity": 0.6 }),
     svgPart("line", { x1: left, y1: base, x2: right, y2: base, stroke: "var(--jp-grey-soft)" }));
-  if (lane.sessions.length === 0) {
+  if (lane.items.length === 0) {
     chart.append(svgText((left + right) / 2, top + TREND_LANE_H / 2, "No readings yet",
                          { "text-anchor": "middle", "font-size": 11 }));
     return;
   }
-  const slot = (right - left) / Math.max(lane.sessions.length, 6);
+  const slot = (right - left) / Math.max(lane.items.length, 6);
   const width = Math.min(TREND_BAR_MAX_W, slot * 0.7);
-  const labelEvery = Math.ceil(lane.sessions.length / 8);
-  lane.sessions.forEach((session, i) => {
+  const labelEvery = Math.ceil(lane.items.length / 8);
+  lane.items.forEach((item, i) => {
     const x = left + slot * i + (slot - width) / 2;
-    const y = scoreY(session.avg);
-    const tooltip = `Doll ${lane.dollId} · ${clockTime(session.start)}–${clockTime(session.end)} · `
-      + `${percent(session.avg)} · ${session.count} tries`;
+    const y = scoreY(item.avg);
     chart.append(
       svgPart("rect", { x: x, y: y, width: width, height: Math.max(base - y, 1), fill: `url(#${id})`,
-                        "fill-opacity": 0.55 }, svgPart("title", {}, tooltip)),
-      svgPart("line", { x1: x, y1: y, x2: x + width, y2: y, stroke: band(session.avg).color, "stroke-width": 2 }),
-      svgText(x + width / 2, y - 5, percent(session.avg), { "font-size": 10, "font-weight": 700,
-                                                            fill: "var(--jp-grey)", "text-anchor": "middle" }));
+                        "fill-opacity": 0.55 }, svgPart("title", {}, item.title)),
+      svgPart("line", { x1: x, y1: y, x2: x + width, y2: y, stroke: band(item.avg).color, "stroke-width": 2 }),
+      svgText(x + width / 2, y - 5, percent(item.avg), { "font-size": 10, "font-weight": 700,
+                                                         fill: "var(--jp-grey)", "text-anchor": "middle" }));
     if (i % labelEvery === 0) {
-      chart.append(svgText(x + width / 2, base + 13, clockTime(session.start),
-                           { "font-size": 9.5, "text-anchor": "middle" }));
+      chart.append(svgText(x + width / 2, base + 13, item.label, { "font-size": 9.5, "text-anchor": "middle" }));
     }
   });
-  drawTrendLatest(chart, lane.sessions, top);
+  drawTrendLatest(chart, lane.items, top, unit);
 }
 
-// The right edge: the latest session's score, and how far it moved from the first one today.
-function drawTrendLatest(chart, sessions, top) {
-  const latest = sessions[sessions.length - 1];
-  const change = latest.avg - sessions[0].avg;
+// The right edge: the latest session's (or class's) score, and how far it moved from the first.
+function drawTrendLatest(chart, items, top, unit) {
+  const latest = items[items.length - 1];
+  const change = Math.round(latest.avg) - Math.round(items[0].avg);  // matches the rounded bar labels
   chart.append(
     svgText(560, top + 34, percent(latest.avg), { "font-size": 22, "font-weight": 700, fill: band(latest.avg).color }),
-    svgText(560, top + 52, "latest session", { "font-size": 9.5 }));
-  if (sessions.length > 1) {
+    svgText(560, top + 52, `latest ${unit}`, { "font-size": 9.5 }));
+  if (items.length > 1) {
     chart.append(svgText(560, top + 68, `${changeText(change)} since first`,
                          { "font-size": 10, "font-weight": 700, fill: change >= 0 ? "var(--jp-ok)" : "var(--jp-red)" }));
   }
@@ -381,30 +383,77 @@ function drawClassHistory(scores) {
 }
 
 // Past: light and teacher distance against each session's score.
+// Does the room change the score? The sessions are sorted by the room value and cut into three
+// equal groups (so it works for any sensor's range); each group shows its average score.
 function drawRoomPast(scores, room) {
-  const light = [];
-  const teacher = [];
-  for (const dollId of DOLL_IDS) {
-    for (const session of sessionsOf(ofDoll(scores, dollId))) {
-      const date = `${shortDay(dayOf(session.start))} ${clockTime(session.start)}`;
-      const when = `Doll ${dollId} · ${date} · ${percent(session.avg)}`;
-      const lux = roomDuring(room, session, "lux");
-      const distance = roomDuring(room, session, "distance_cm");
-      if (lux !== null) {
-        light.push({ x: lux, y: session.avg, title: `${when} · ${Math.round(lux)} lx` });
-      }
-      if (distance !== null) {
-        teacher.push({ x: distance, y: session.avg, title: `${when} · ${Math.round(distance)} cm` });
-      }
-    }
+  const sessions = DOLL_IDS.flatMap((dollId) => sessionsOf(ofDoll(scores, dollId)));
+  const light = thirdsOf(sessions, ["Darker", "Middle", "Brighter"], "lx",
+                         (session) => roomDuring(room, session, "lux"));
+  const teacher = thirdsOf(sessions, ["Nearer", "Middle", "Further"], "cm",
+                           (session) => roomDuring(room, session, "distance_cm"));
+  byId("light-scatter").replaceChildren(levelBars(light, "Average session score, darkest third to brightest third."));
+  setText("light-link", levelVerdict(light));
+  byId("teacher-scatter").replaceChildren(levelBars(teacher, "Average session score, teacher nearest third to furthest."));
+  setText("teacher-link", levelVerdict(teacher));
+}
+
+// [{name, note, avg, count}]: three groups of sessions, low to high value, with their value range.
+// Empty when there are fewer than 3 sessions with a room value.
+function thirdsOf(sessions, names, unit, valueOf) {
+  const measured = sessions.map((session) => ({ value: valueOf(session), avg: session.avg }))
+    .filter((item) => item.value !== null).sort((a, b) => a.value - b.value);
+  if (measured.length < 3) {
+    return [];
   }
-  byId("light-scatter").replaceChildren(scatterChart(light, LUX_TICKS.map((v) => [v, v === LUX_MAX ? `${v} lx+` : `${v} lx`]), luxPart,
-    "Session score against room light."));
-  setText("light-link", linkText(correlation(light), "more light", "less light"));
-  byId("teacher-scatter").replaceChildren(scatterChart(teacher, [0, 50, DISTANCE_MAX_CM].map((v) => [v, v === DISTANCE_MAX_CM ? `${v} cm+` : `${v} cm`]),
-    (cm) => Math.min(cm, DISTANCE_MAX_CM) / DISTANCE_MAX_CM,
-    "Session score against teacher distance from the nest."));
-  setText("teacher-link", linkText(correlation(teacher), "teacher further", "teacher nearer"));
+  return names.map((name, i) => {
+    const group = measured.slice(Math.round(i * measured.length / 3), Math.round((i + 1) * measured.length / 3));
+    const [low, high] = [Math.round(group[0].value), Math.round(group[group.length - 1].value)];
+    return { name: name, note: low === high ? `${low} ${unit}` : `${low}–${high} ${unit}`, count: group.length,
+             avg: mean(group, (item) => item.avg) };
+  });
+}
+
+// One row per level: name, a bar as long as its average score, the score and the session count.
+function levelBars(levels, description) {
+  const [left, right, rowH] = [92, 250, 34];
+  const xOf = (score) => left + score / 100 * (right - left);
+  const height = levels.length * rowH + 8;
+  const chart = svgPart("svg", { class: "scatter", viewBox: `0 0 310 ${height}`, role: "img", "aria-label": description });
+  chart.append(svgPart("line", { x1: xOf(SCORE_PRACTISE), y1: 0, x2: xOf(SCORE_PRACTISE), y2: height - 4,
+                                 stroke: "var(--jp-red)", "stroke-dasharray": "3 3", "stroke-opacity": 0.6 }));
+  levels.forEach((level, i) => {
+    const y = 4 + i * rowH;
+    chart.append(
+      svgText(0, y + 13, level.name, { "font-size": 13, "font-weight": 700, fill: "var(--jp-black)" }),
+      svgText(0, y + 26, level.note, { "font-size": 10 }),
+      svgPart("rect", { x: left, y: y + 6, width: right - left, height: 12, rx: 6, fill: "var(--jp-line)",
+                        "fill-opacity": 0.5 }));
+    if (level.avg === null) {
+      chart.append(svgText(right + 6, y + 16, "none", { "font-size": 11 }));
+      return;
+    }
+    chart.append(
+      svgPart("rect", { x: left, y: y + 6, width: Math.max(xOf(level.avg) - left, 2), height: 12, rx: 6,
+                        fill: band(level.avg).color }, svgPart("title", {}, `${level.name} · ${percent(level.avg)} · `
+                        + `${level.count} session${level.count > 1 ? "s" : ""}`)),
+      svgText(right + 6, y + 17, percent(level.avg), { "font-size": 13, "font-weight": 700, fill: band(level.avg).color }),
+      svgText(310, y + 17, `×${level.count}`, { "font-size": 11, "text-anchor": "end" }));
+  });
+  return chart;
+}
+
+// One plain sentence: the best group, or what is missing to compare.
+function levelVerdict(levels) {
+  const known = levels.filter((level) => level.avg !== null);
+  if (known.length < 2) {
+    return "Needs 3+ sessions with room data to compare";
+  }
+  const best = known.reduce((a, b) => (b.avg > a.avg ? b : a));
+  const worst = known.reduce((a, b) => (b.avg < a.avg ? b : a));
+  if (best.avg - worst.avg < 5) {
+    return "No clear difference between the groups";
+  }
+  return `Best: ${best.name} (${percent(best.avg)}) · lowest: ${worst.name} (${percent(worst.avg)})`;
 }
 
 // Average of one room value during a session (null when the nest sent none then).
@@ -412,63 +461,6 @@ function roomDuring(room, session, key) {
   const values = room.filter((line) => line[key] !== null
     && line.recorded_at >= session.start && line.recorded_at <= session.end + 60);
   return values.length === 0 ? null : mean(values, (line) => line[key]);
-}
-
-// Pearson correlation of [{x, y}], or null with fewer than 3 points or no spread.
-function correlation(points) {
-  if (points.length < 3) {
-    return null;
-  }
-  const mx = mean(points, (p) => p.x);
-  const my = mean(points, (p) => p.y);
-  let top = 0;
-  let sx = 0;
-  let sy = 0;
-  for (const p of points) {
-    top += (p.x - mx) * (p.y - my);
-    sx += (p.x - mx) ** 2;
-    sy += (p.y - my) ** 2;
-  }
-  return sx === 0 || sy === 0 ? null : top / Math.sqrt(sx * sy);
-}
-
-// upWords = what a positive r means, downWords = what a negative r means.
-function linkText(r, upWords, downWords) {
-  if (r === null) {
-    return "Needs 3+ sessions to compare";
-  }
-  const size = Math.abs(r);
-  if (size < 0.2) {
-    return `r = ${r.toFixed(2)} · no clear link`;
-  }
-  const strength = size >= 0.5 ? "strong" : "weak";
-  return `r = ${r.toFixed(2)} · ${strength} link: ${r > 0 ? upWords : downWords} → higher score`;
-}
-
-// Scatter of session score (y, 0-100) against a room value (x). ticks = [[value, label]] along the axis, place(x) = 0 to 1 across, past the
-// last tick dots sit on the edge. points = [{x, y, title}].
-function scatterChart(points, ticks, place, description) {
-  const [left, right, top, bottom] = [30, 300, 8, 110];
-  const xOf = (x) => left + place(x) * (right - left);
-  const yOf = (y) => bottom - y / 100 * (bottom - top);
-  const chart = svgPart("svg", { class: "scatter", viewBox: "0 0 310 130", role: "img",
-                                 "aria-label": description });
-  for (const value of [0, 50, 100]) {
-    chart.append(
-      svgPart("line", { x1: left, y1: yOf(value), x2: right, y2: yOf(value), stroke: "var(--jp-line)" }),
-      svgText(left - 4, yOf(value) + 4, String(value), { "font-size": 9, "text-anchor": "end" }));
-  }
-  chart.append(svgPart("line", { x1: left, y1: yOf(SCORE_PRACTISE), x2: right, y2: yOf(SCORE_PRACTISE),
-                                 stroke: "var(--jp-red)", "stroke-dasharray": "4 3" }));
-  ticks.forEach(([value, text], index) => {
-    const anchor = index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle";
-    chart.append(svgText(xOf(value), 124, text, { "font-size": 9, "text-anchor": anchor }));
-  });
-  for (const p of points) {
-    const dot = { cx: xOf(p.x), cy: yOf(p.y), r: 4, fill: band(p.y).color, "fill-opacity": 0.8 };
-    chart.append(svgPart("circle", dot, svgPart("title", {}, p.title)));
-  }
-  return chart;
 }
 
 function drawScores(data) {
